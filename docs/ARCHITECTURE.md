@@ -1,0 +1,357 @@
+# MeshView Studio 架构说明
+
+版本 0.1.0 · 只读高精度查看版
+
+## 1. 设计目标
+
+MeshView Studio 的第一版要在桌面端把三件事做扎实：
+
+1. **导入完整**：Wavefront OBJ 的网格、多边形、线、点、分组、材质引用与常见不规范写法都能安全读取；百万级三角面不阻塞界面。
+2. **显示准确**：从 `1e+30` 到 `1e-30` 的几何数量级、`1e-8` 的超薄层间距、10 位小数坐标显示都不失真；GPU 画面与 CPU 拾取严格对齐。
+3. **便于演化**：解析、数据契约、拾取、相机、渲染、UI 与桌面壳解耦，编辑 / 处理菜单作为显式预留接口存在，不把“查看器”写死成最终形态。
+
+非目标（v0.1.0）：网格修改内核、贴图渲染、PLY / STL、多选、撤销栈与工程文件。
+
+## 2. 总览
+
+```mermaid
+flowchart LR
+  subgraph Electron["Electron 主进程"]
+    FS["文件对话框 / 最近路径"] --> IPC["ipcMain<br/>app://bundle 协议"]
+  end
+
+  subgraph UI["Renderer · TypeScript 工作台"]
+    APP["MeshViewApp<br/>状态 / 交互编排"]
+    TREE["文件树 / 检查器 / 菜单"]
+    PICK["ScenePicker<br/>面 · 顶点 · 线段"]
+    CAM["OrbitCamera<br/>double 轨道 / 裁剪面"]
+    GL["MeshRenderer<br/>WebGL 2 通道"]
+  end
+
+  subgraph Workers["Web Workers"]
+    OBJ["obj.worker.ts<br/>OBJ 字节解析"]
+    BVH["bvh.worker.ts<br/>中位数 BVH"]
+  end
+
+  FS --> APP
+  APP --> TREE
+  APP --> OBJ
+  OBJ -- "MeshBuffers + progress" --> APP
+  APP --> GL
+  APP --> BVH
+  BVH -- "BVHData" --> APP
+  APP --> CAM
+  APP --> PICK
+  PICK -- "BVHIndex + ScreenVertexIndex" --> CAM
+  GL --> CANVAS["WebGL 2 Canvas"]
+  PICK --> TREE
+```
+
+界面采用“单文档工作台 + 多模型场景”的只读状态机模型：`AppState` 保存显示偏好、模型列表、当前模型、锁定/悬停拾取和加载任务。所有会改变画面或 DOM 的操作最终收敛到 `scheduleRender()` 或少量 `sync*` 方法，**空闲时不跑 GPU 循环**。
+
+## 3. 目录与职责
+
+| 模块 | 文件 | 职责 |
+| --- | --- | --- |
+| 入口编排 | `src/main.ts` | `MeshViewApp`：菜单动作、工具栏、文件载入 Promise、拾取事件、覆盖层、设置持久化、modals、toast、测试钩子 |
+| 数据契约 | `src/types.ts` | `MeshBuffers`、`ParseStats`、`FacePick / VertexPick / LinePick`、`BVHData`、`SceneModel`、`DesktopBridge` |
+| OBJ 解析 | `src/geometry/objParser.ts` | 字节扫描、token 解析、多边形拓扑、耳切三角化、Newell 累加、分组/材质、统计与警告 |
+| 多边形数学 | `src/geometry/objGeometry.ts` | 平移归一化的 Newell 向量面积 / 单位法向；支持极大极小尺度的权重回退 |
+| BVH | `src/geometry/bvh.ts` | 中位数最长轴划分；`BVHIndex.raycast()` 的双精度 Möller–Trumbore 求交 |
+| 格式化 | `src/geometry/format.ts` | 坐标 10 / 12 位固定小数、`>=1e21` 的精确整数位 Intl 格式、字节 / 时间 / 计数格式 |
+| 轨道相机 | `src/render/camera.ts` | 双精度 `target / distance / yaw / pitch`、取景、平移、围绕真实点的缩放、裁剪面、射线生成、投影 |
+| 着色器 | `src/render/shaders.ts` | GLSL ES 3.00：背景渐变、平面/光滑曲面、深度预通道、线、点、选中线、参考网格 |
+| 渲染器 | `src/render/renderer.ts` | 编译程序、VAO/VBO/IBO、场景单位同步、通道调度、边索引延迟构建、选中轮廓、统计 |
+| 拾取 | `src/interaction/picker.ts` | 面射线选择、所有模型最近命中；每视图顶点分桶；线段屏幕距离；遮挡检查 |
+| 解析 Worker | `src/workers/obj.worker.ts` | 仅负责调用 `parseObj`、节流上报进度、转移所有 typed array 的 buffer |
+| BVH Worker | `src/workers/bvh.worker.ts` | 在首帧之后异步构建 BVH；转移节点 / order 数组 |
+| UI 辅助 | `src/ui/{icons,hero,menus}.ts` | 图标；欢迎页二十面体与轴 gizmo；菜单模型 / 动态启用态 / 控制器 |
+| 样式 | `src/styles.css` | 标题栏 / 菜单 / 工具栏 / 三栏工作台 / 视口覆盖层 / 检查器 / 状态栏 / 响应式 / 浅色背景 |
+| 桌面壳 | `electron/main.cjs`、`electron/preload.cjs` | 窗口、`app://` 静态协议、IPC、文件读取 / 对话框、单实例、安全策略 |
+
+## 4. OBJ 解析
+
+### 4.1 字节扫描而非整文件字符串
+
+`parseObj(ArrayBuffer | Uint8Array)` 直接在 UTF-8 字节上逐物理行扫描：
+
+- 不把几百 MB 的 ASCII 文件整体转成 JS 字符串，避免 2× 内存峰值与解码开销。
+- 物理行结束符兼容 `\n` / `\r\n`，起始支持 UTF-8 BOM。
+- 反斜杠续行会按需拼成一个紧凑的 `Uint8Array` 逻辑行；普通行没有额外拷贝。
+- 数字快速路径：≤15 位有效尾数时用自写 ASCII 扫描（整数 + 小数 + 指数）；更长的尾数或超过 300 位的小数用 `Number(TextDecoder.decode(slice))` 走引擎的正确舍入，保证 `Float64` 结果与 `Number(token)` 一致。`901.0000000000000000` 这类尾部零会被识别为 3 位有效数字，不触发慢路径。
+- 顶点索引读取第一个 `/` 字段，并按当前已读顶点数解析负索引；任何越界、零索引或非数字都使该记录作废并计数 `warnings`，不会中断后续记录。
+- 名称（`o / g / usemtl`）按 UTF-8 fatal 解码；失败回退 `gb18030` 再回退 UTF-8 replacement，兼容测试数据中常见的 GBK 注释 / 分组名。
+
+### 4.2 数据结构与内存增长
+
+解析过程中使用 `Float64Buffer / Float32Buffer / Uint32Buffer` 倍增容量；结束后切片为精确长度的 typed array，并通过 transfer list 零拷贝交给主线程。
+
+返回的 `MeshBuffers` 同时包含：
+
+- `positions: Float64Array`（3 × V）
+- `polygonOffsets: Uint32Array`（F + 1）、`polygonVertices: Uint32Array`（原始多边形角点）
+- `triangleIndices: Uint32Array`（3 × T）、`triangleFace: Uint32Array`（T → 原多边形）
+- `vertexNormals: Float32Array`（面积加权的归一化顶点法向）
+- `colors: Float32Array | null`（OBJ 顶点色）
+- `lineSegments: Uint32Array`（2 × S）、`points: Uint32Array`（顶点池索引）
+- `vertexUsed: Uint8Array`（顶点 / 线 / 点拾取与显示过滤）
+- `bounds`, `center`, `radius`, `stats`（统计、对象、材质名、警告、耗时）
+
+**多边形与三角化并存**：渲染、显示和拾取的面信息以 `triangleFace` 回映原多边形；`pick` 的 `polygonSize / vertexIndices / faceNormal / area / centroid` 均来自原始多边形，而不是三角片局部。
+
+### 4.3 三角化
+
+- 3 边：直接写入一个三角片。
+- 4–256 边：将多边形按 Newell 主法向投影到主导平面，去掉连续重复角点，然后做耳切（带方向符号与包含测试）。严格耳全部失败时逐个裁剪，保证终止；退化法向则回退扇形。
+- >256 边：直接回退扇形（避免 O(n²) 的不可控耗时）。
+- 每个有效多边形的 Newell 法向 / 面积也会按面积权重累加到所有角点的顶点法向，供光滑样式使用。
+- `obj.stats.polygonsOver3 / maxFaceVertices` 记录 n 边形统计，在 UI 中不可见但供诊断 / 后续模块使用。
+
+### 4.4 空文件与推断点云
+
+没有任何 `v` 的记录视为空；有 `v` 但没有任何 `f/l/p` 时，把所有顶点按 `points` 显示（`inferredPoints=true`）。完全空文件或只有注释的文件不加入场景，而是弹出警告。
+
+## 5. 场景、GPU 与坐标精度
+
+### 5.1 场景单位与本地锚点
+
+`MeshRenderer.syncModels()` 在每帧开始时计算：
+
+```
+sceneUnit = max(可见模型的 mesh.radius)  // 若无可见模型则为 1
+```
+
+每个模型的 `anchor = mesh.center`（包围盒中心，double）。VBO 中每个顶点写入 12 个 float32：
+
+```
+hi = fround((pos - anchor) / sceneUnit)
+lo = fround((pos - anchor) / sceneUnit - hi)
+normal, color
+```
+
+当 `sceneUnit` 变化（添加、移除、显示 / 隐藏模型）时，重新上传各模型 VBO；索引缓冲与 BVH 不重建。这样场景中所有顶点在 GPU 中都是 O(1) 相对坐标，且 double 的低位被保留在 `lo` 里。
+
+### 5.2 世界→视图矩阵与其转置问题
+
+`OrbitCamera.basis()` 给出 `right / up / forward / dir`。视图变化矩阵的**行**是 `right^T / up^T / (-forward)^T`，即在列主序 `mat3` 中应传：
+
+```
+[ right.x, up.x, -forward.x,
+  right.y, up.y, -forward.y,
+  right.z, up.z, -forward.z ]
+```
+
+代码中 `viewRotationParts()` 与 `viewRotation()` 都遵循这个顺序；`tests/camera.test.ts` 的 H/L 矩阵拆分乘向量测试会在有人改回“把基向量当列”时立即失败。相机原点固定为 `target - forward * distance`，屏幕射线只是方向不同——两个都曾被测试捕获的真实缺陷。
+
+### 5.3 顶点着色器中的 double-single
+
+`shaders.ts` 的 `POSITION_CHUNK` 提供：
+
+- `dsTwoSum`、`dsSplit`（Veltkamp splitter 4097）、`dsTwoProd`（Dekker 无误差乘法）、`dsAddProduct`
+- `dsAddColumn`：对一个矩阵列的 `Rhi*posHi + Rlo*posHi + Rhi*posLo` 三组误差自由乘积做 double-single 累加
+- `viewPosition()`：对 3 列累加位置高/低分量 + 平移高/低分量，最后才 `ax.x + ax.y` 舍入为 float32
+
+平移量在 JS 中由 double 计算：
+
+```
+T = R_view * ((anchor - target) / sceneUnit) + (0, 0, -distance / sceneUnit)
+```
+
+然后 `split3(T)` 拆成 `uTransHi / uTransLo`。归一化后的顶点和 T 都处于 O(1)，Double-single 精度在 `D = 1e-5` 时仍足以把画面与 CPU 拾取对齐到亚像素。
+
+### 5.4 裁剪面与深度
+
+`OrbitCamera.updateClip()`：
+
+```
+fitPad = 1.25 * R
+near   = max(D - fitPad, 0.08 * D)
+far    = D + max(fitPad, 12 * D)
+```
+
+- 适应视图时（`D ≈ 3.3R`）近裁剪面在相机与包围球之间，远平面覆盖整个场景。
+- 深度放大时 `near` 随 `D` 线性缩小，焦点附近的透视深度分辨率约为 `k·D`；`D = 1e-5` 时对 `1e-8` 层间距仍有充足余量。
+- `far` 更宽松是为了避免超大三角片在极端放大时被近/远两个平面夹出数值上不稳定的薄片（曾在 SwiftShader 上观察到偶发缺像素）。宽松 far 不牺牲焦点处的深度精度，因为 `near` 也随 `D` 缩小。
+- 投影矩阵由 double 计算后以 `camera.near / sceneUnit`、`camera.far / sceneUnit` 进入 float32；`camera.projectionMatrix(out, unit)` 的 `unit` 不能省略。
+
+### 5.5 缩放锚点
+
+`wheel` 回调中：
+
+1. 先通过当前拾取模式在该像素调用 `ScenePicker.pick()`。
+2. 若有命中，取真实表面点 `P = hit.point` 调用 `camera.zoomTowardPoint(factor, P)`：
+   ```
+   D' = clamp(D*factor)
+   target' = P + (target - P) * (D'/D)
+   camera' = target' + dir*D' = P + (cam - P) * (D'/D)
+   ```
+   相机沿“旧相机 → P”的连线推进，`P` 留在光标下。
+3. 若无命中（点云空隙、BBox 外的空白、BVH 尚未就绪），围绕当前 target 缩放，而不是围绕目标平面上的虚拟点缩放，避免焦点漂移。
+
+该设计使 45 档滚轮缩放到约 `3.6e-6` 世界单位仍稳定命中同一片 `1e-8` 薄层，且视点翻转后下层薄片正确露出。
+
+## 6. 拾取管线
+
+### 6.1 面
+
+`ScenePicker.faceRayPick()` 遍历所有可见且含三角面的模型：
+
+- BVH 就绪：`BVHIndex.raycast()` 的 slab 遍历 + Möller–Trumbore 双精度求交，选择最近 `t`。
+- BVH 仍由 Worker 构建：返回 `pending=true`，不阻塞 UI；状态栏显示“拾取索引 构建中”。首帧渲染不等待 BVH。
+- 命中后由 `triangleFace` 找回原多边形，计算 float64 质心、Newell 法向、面积、重心坐标，并组装 `FacePick`。
+
+### 6.2 顶点 / 点元
+
+`ScreenVertexIndex` 为每个模型的 `vertexUsed` 顶点建立屏幕空间分桶（28 px 桶）：
+
+- 投影公式使用 `D + dot(rel, forward)` 的真实深度（与相机投影一致）。
+- 查询时只扫描半径 10 px 内的桶内顶点，按屏幕距离排序候选。
+- 对每个候选检查是否被前方三角形遮挡：从相机向顶点发一条双精度射线；若 BVH 命中且 `hit.t < dist - max(dist*1e-5, radius*1e-8)` 则剔除。
+- 顶点索引按模型缓存，任何相机 / 视口 / 可见性变化 `picker.invalidate()`。
+- `智能` 模式在无面命中时，只选择独立点元（`points` 列表），不会误选未公开的网格顶点；显式 `顶点` 模式才选取所有已使用顶点。
+
+### 6.3 线段
+
+`linePick()` 对每个独立线段做：
+
+- 两端点正交投影到屏幕，线段-点到光标最短距离 ≤ 9 px；
+- 参数 `t` 映射回 double 三维点（避免在 GPU 上做粗拾取）；
+- 若模型有 BVH，检查该点是否被曲面遮挡；
+- 选取全场景屏幕距离最近者。
+
+### 6.4 锁定与可视化
+
+- `PickedInfo` 是不可变快照；`locked` 与 `hover` 分别保存在 `AppState`。
+- 鼠标移动只重算 `hover`（rAF 节流），不触发整帧 WebGL 重绘；仅更新 DOM 标记位置与文本。
+- 锁定面片时，渲染器为**原始多边形**边界生成 2 × n 个端点的小型动态 VBO，以暖橙色（`1.0, 0.69, 0.30`）禁用深度测试绘制，位于模型与线框之上；线段锁定同理；顶点则使用屏幕空间圆环 + 标签。
+- 图钉 / 标签是 DOM 覆盖层，不进入 WebGL 画布，因此导出 PNG 只包含三维场景与轮廓，不含 UI 文本。
+
+## 7. 渲染通道
+
+每帧 `MeshRenderer.render()` 的顺序（单帧仅 2–4 次 draw call + 背景）：
+
+1. `viewport`；清除深度；`drawBackground()` 全屏三角形渐变（中心、中间、边缘三色 + 1/255 级抖动防色带）。
+2. 可选参考网格（`GRID_VS/FS`，自适应间距、X / Y 轴着色、周边淡出；深度测试写入关闭）。
+3. 各可见模型：
+   - `flat`：`FLAT_VS/FS`；片元 `normalize(cross(dFdx(vViewPos), dFdy(vViewPos)))`，朝相机定向后双面着色；若叠加线框则启用 `POLYGON_OFFSET_FILL (1,1)` 把面推后。
+   - `wireframe`：`DEPTH_VS/FS` 颜色掩码关闭 + polygon offset 写深度；`WIRE_VS/FS` 绘制边（边索引 IBO 首次按需生成，6 × T 个 Uint32）。
+   - `smooth`：`SMOOTH_VS/FS`；`vNormal = uViewRotHi * aNormal` 后片元归一化、双面定向；高光指数 52。
+   - 独立线段：暖橙色 `WIRE` 线；独立点：`POINT_VS/FS` 圆形抗锯齿点精灵（有三角面时在裁剪空间 z 方向做小量 bias，保证表面上点元不被共面深度遮掉）。
+   - 线 / 点绘制开启 alpha 混合；线框与网格使用 MSAA 默认抗锯齿（上下文 `antialias: true`）。
+4. 锁定面 / 线高亮（`WIRE` 程序，禁用深度测试）。
+
+### 7.1 着色细节
+
+- 光照在视图空间：`L1=(-0.40,0.62,0.67)`、`L2=(0.66,-0.43,0.61)`（归一化后），半球环境光 + `wrap²` 补光。
+- `base = pow(modelColor, 2.2) * pow(vertexColor, 2.2)`，输出前 `pow(col, 1/2.2)`；对高光与边缘光做轻微 peak shoulder。
+- `gl_FrontFacing == false` 且“背面补光”开启时：以 `N=-N` 参与光照，再混合冷色背面项；关闭时乘 0.70，保持可辨但不至于纯黑。
+- 平面样式的导数是屏幕空间几何法向，天然不受 OBJ 面绕向影响；光滑样式依赖网格拓扑平均法向，所以逆向面仍按反向法向参与双面光照。
+
+### 7.2 线框边索引
+
+首次切到线框或开启叠加时，`ensureEdgeBuffer()` 每个三角片生成 3 条边（6 个索引）并上传；百万三角面约 6 M 索引（24 MB）。构建完成后同一模型的后续线框帧不再重建。基准中首切约 25 ms，这是唯一的预热开销，不进入持续旋转帧循环；后续版本可在 Worker 中随解析异步生成以进一步隐藏。
+
+## 8. 相机与交互
+
+`OrbitCamera` 是双精度轨道相机：
+
+- `fit(center, radius, aspect)`：`distance = 1.12 * radius / min(sin(fovY/2), sin(fovX/2))`，保证包围球在横纵视口内；`setPreset()` 支持前后左右顶底 + 等轴测（上下极区由 pitch ±1.5 rad 夹住避免上方向退化）。
+- 左键 `orbitBy(dx,dy)`：`yaw -= dx*0.006; pitch = clamp(pitch + dy*0.006, -1.5, 1.5)`。
+- 平移 `panBy(dx,dy,viewportHeight)`：`unitPerPixel = 2D·tan(fovY/2)/H`，target 沿相机 right / up 移动。
+- `project()` 返回 CSS 像素、视图深度与 onScreen；`rayFromScreen()` 由同一 basis、NDC 与视锥参数构造。
+- `zoomTowardPoint()` 见 5.5；`zoomBy()` 供键盘 `+ / -` 与无命中回退。
+
+视口层只负责收集手势并调用相机 / 拾取，不在多处直接改矩阵；`scheduleRender()` 通过 rAF 合并同一帧里的多次状态变化。指针捕获保证拖出窗口仍能结束拖拽；拖拽阈值 2 px 区分单击拾取。
+
+## 9. 加载与 Worker 生命周期
+
+```
+打开文件(文件对话框 / 拖放 / 命令行 / 最近)
+  → toTransferable buffer
+  → new Worker(obj.worker.ts, {type:'module'})
+  → postMessage({type:'parse', buffer}, [buffer])        // 零拷贝
+  → progress 消息：0.04 + p*0.83 映射到加载卡进度条
+  → done 消息：MeshBuffers + 所有 typed array buffers 转移回主线程
+  → 创建 SceneModel → GPU VBO/IBO 首次上传 → 首帧渲染
+  → loading 结算、关闭加载卡、写最近记录、启动 BVH Worker
+```
+
+- 一次只允许一个加载任务；`取消载入` 中止 Worker 并结算 Promise，避免竞态。
+- `currentJob / requestId` 过滤过期进度 / 结果；被移除模型的 BVH Worker 会终止并丢弃结果。
+- 空文件或零有效几何不会留在场景中。
+- 载入耗时 `model.loadMs` 包括文件读取、解析、首帧绘制与 GPU 上传，所以 UI 显示的是真实端到端时间；`mesh.stats.parseMs` 只计 Worker 内解析时间。
+- 最近记录只保存规范化的本地路径、名字、大小、时间；示例（`sample://…`）不进入最近列表。
+
+## 10. Electron 桌面壳
+
+- `electron/main.cjs` 在 `app.whenReady()` 前注册特权 `app` scheme：`standard / secure / supportFetchAPI / corsEnabled / stream`；之后 `protocol.handle('app', …)` 从 `dist/` 读取文件并做路径穿越校验与扩展名 MIME 映射。这样 Vite 的 ES module Worker 在 `file://` 下不会触发 CORS / origin 问题，CSP 也无需放宽到 `unsafe-eval`。
+- `BrowserWindow`：`contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`、`spellcheck: false`、`backgroundThrottling: false`；`titleBarStyle: 'hidden'` + `titleBarOverlay` 提供 Windows 原生最小化 / 最大化 / 关闭按钮区。
+- IPC：
+  - `dialog:openObj` → 多选 OBJ → 逐文件 `readFileEntry`
+  - `file:readPath` → 最近文件 / 启动路径读取（错误以 `{error}` 返回，不抛出到渲染进程未捕获）
+  - `dialog:savePng` → PNG 保存
+  - `clipboard:write`
+  - `app:getLaunchFile` / `app:getInfo`
+  - `app:open-file-path` 事件（第二实例传入 OBJ 时通知已运行窗口）
+- `requestSingleInstanceLock`：第二实例把 `.obj` 路径发送给首实例并聚焦窗口。
+- 文件读取上限 2.6 GB，每个打开任务按顺序执行。
+- preload 仅暴露 `window.meshview`（`DesktopBridge`）；`webUtils.getPathForFile` 用于拖入文件的真实路径，失败时回退为 `file.name`（仍可解析显示，只是不写最近记录）。
+- 生产模式下 `Menu.setApplicationMenu(null)`，使用页面内菜单；不依赖 Chromium 原生菜单外观。
+
+## 11. UI 状态与可访问性
+
+- 所有按钮均为真实 `<button>`，带 `title / aria-label`；`view-switch` 与开关使用 `aria-checked`，拾取模式 / 样式使用 `aria-pressed`；菜单弹层 `role=menu / menuitem`。
+- 菜单支持鼠标切换、Esc 关闭、点击外部关闭；编辑 / 处理菜单中预留项明确 `disabled` + “即将推出”徽标 + 说明 note，不伪装成可用命令。
+- 响应式断点：`≤1330px` 隐藏工具栏文字型按钮的标签、缩短菜单提示；`≤1120px` 收紧侧栏与 welcome 视觉；矮窗口按高度缩放 / 隐藏欢迎页 hero，保证操作按钮在 690px 高度仍可见。
+- 浅色背景时 `.viewport-wrap.light-bg` 自动切换 CSS：面包屑改为深色半透明胶囊、悬停十字改为深色描边。
+- `prefers-reduced-motion` 下关闭所有过渡 / 浮动动画。
+- 通知 toast 最多 4 条，可手动关闭；下载 / 复制 / 移除等操作均有明确反馈。
+
+## 12. 验证策略
+
+三层测试互相补位：
+
+1. **纯函数单元测试**（Vitest）：解析器与几何数学可在 Node 中独立于 DOM 测试；相机测试直接数值验证易出错的矩阵 / 射线 / 投影不变量。
+2. **端到端验收**（Playwright + 真实 Chrome headless + WebGL 2）：不是 mock 渲染，而是对真实 `dist/` bundle 操作 DOM、鼠标、滚轮、剪贴板、下载，并读取 `gl.readPixels`、相机状态与拾取坐标。
+3. **性能基准**：同一浏览器环境、同一生成的 1,002,528 三角面文件，脚本自动记录并写入 `test-results/benchmark.json`；可切换 SwiftShader 验证功能兼容性（不比较其性能）。
+
+关键回归断言：
+
+- 相机 `viewRotationParts` 矩阵 × 向量等于与 basis 的点积；`rayFromScreen` 原点在所有像素一致；`project` 与 `rayFromScreen` 互为逆；`zoomTowardPoint` 保持屏幕坐标不变。
+- E2E 在 1e-8 薄片上先验证俯视读 `z=1e-8`，再以内部像素为锚点连续 45 次滚轮（每档中途读光标处 `gl.readPixels` 与相机距离，镜头缩至 <1e-5 世界单位），断言无背景穿透、读数一直为上层，随后翻转到下方读 `z=0`。
+- E2E 的 57 项检查覆盖界面、菜单、文件树与 IO 反馈，避免“引擎对了但工作台不可用”。
+
+## 13. 扩展路线图
+
+当前预留的菜单与数据接口按以下顺序填充：
+
+1. **选择集与撤销栈**：新建 `SceneSelection`（激活模型、元素类型集合、锁定拾取作为快捷输入），实现 `Command {do, undo}` 历史；`locked` 的 `PickedInfo` 即可直接转换成单元素选择。
+2. **编辑模式**：当进入顶点 / 面编辑时，在 `MeshRenderer` 之上启用局部子 VBO 与 transform gizmo；修改后的 `MeshBuffers` 由新的“网格版本”对象替换，BVH、VBO、统计按版本号增量或全量刷新。预览期保持只读原始文件。
+3. **处理滤镜 Worker**：新建 `process.worker.ts`，输入 `MeshBuffers`，输出新的 `MeshBuffers` 或范围更新（如顶点位置）；Laplacian / QEM / Loop 等独立模块共用 `MeshBuffers` 契约，不依赖 DOM 或渲染器。
+4. **导入 / 导出**：新增 `importers/` 目录，统一输出 `MeshBuffers + IO warnings`；PLY / STL 可复用同一场景、拾取与渲染层。OBJ 导出由多边形 / 线 / 点数组写出，保留原始 Float64 坐标的小数位。
+5. **诊断扩展**：法向 / 绕向可视化、测量（点-点、点到面、角度、面积/体积）、网格质量直方图；可直接消费 `vertexNormals`、`triangleFace`、原多边形顶点数组和 BVH。
+
+所有未实现命令已在 `src/ui/menus.ts` 的 `reserved()` 中显式登记；实现一条就将其从 `reserved` 改为带 `action` 的条目并在 `runAction()` 绑定即可。
+
+## 14. 诊断入口
+
+页面 JS 中暴露 `window.__meshview`（只读自动化 / 故障排查）：
+
+| 方法 | 说明 |
+| --- | --- |
+| `getState()` | 当前模型摘要、样式、背景、小数位、锁定 / 悬停、指针、加载状态、最近一次渲染统计 |
+| `getDebug()` | 相机全参、场景单位、首顶点 / 索引、投影矩阵、renderer 信息 |
+| `pickAtLocal(x, y)` | 以 CSS 像素坐标同步调用当前拾取器，不改变锁定状态 |
+| `projectPoint([x,y,z])` | 以当前相机 / 视口将世界点投影为 CSS 像素 + 深度 |
+
+这些入口不写业务状态，不会影响用户操作。E2E 与基准脚本依赖它们；未来的自动化测试也可复用。
+
+## 15. 为什么没有使用第三方 3D 引擎
+
+选择自研 WebGL 2 渲染器而非现成 3D 引擎（Three.js / Babylon 等），核心原因是坐标精度与深度控制：
+
+- 通用引擎的顶点管线假定 float32 世界矩阵，难以无损加入 double-single 顶点变换；把超大坐标模型整体缩放成 float32 会在 `1e-8` 层间距处直接丢失信息。
+- 需要把拾取 / 镜头锚点 / 裁剪面 / 颜色与样式逐项调到可验证的不变量，而不是在引擎黑盒上打补丁。
+- 自研渲染器体量很小（GLSL 约 300 行、渲染器约 800 行 TS），无运行时依赖，启动快、调试透明。
+
+代价是需要自己维护 VAO / 着色器 / 均匀 / 坐标约定；上述单元测试和 E2E 正是为这些约定提供回归保护。

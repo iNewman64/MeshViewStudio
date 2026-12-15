@@ -1,0 +1,352 @@
+{
+  "generatedAt": "2026-12-15T08:03:16.830Z",
+  "passed": 57,
+  "failed": 0,
+  "total": 57,
+  "pageErrors": [],
+  "consoleErrors": [],
+  "results": [
+    {
+      "section": "欢迎页、示例载入与拾取",
+      "name": "欢迎页显示",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "欢迎页、示例载入与拾取",
+      "name": "WebGL 2 初始化成功",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "欢迎页、示例载入与拾取",
+      "name": "渲染器信息存在",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "欢迎页、示例载入与拾取",
+      "name": "示例模型载入",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "欢迎页、示例载入与拾取",
+      "name": "默认光滑样式",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "欢迎页、示例载入与拾取",
+      "name": "悬停拾取到四边面",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "欢迎页、示例载入与拾取",
+      "name": "坐标默认 10 位小数",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "欢迎页、示例载入与拾取",
+      "name": "检查器显示法向/质心/面积/拓扑",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "欢迎页、示例载入与拾取",
+      "name": "单击锁定面片",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "欢迎页、示例载入与拾取",
+      "name": "锁定标记可见",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "欢迎页、示例载入与拾取",
+      "name": "锁定状态徽标",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "欢迎页、示例载入与拾取",
+      "name": "复制拾取坐标",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "欢迎页、示例载入与拾取",
+      "name": "Esc 解除锁定",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "显示样式、叠加、背景与面板",
+      "name": "渲染样式切换",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "显示样式、叠加、背景与面板",
+      "name": "渲染模式按钮 active",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "显示样式、叠加、背景与面板",
+      "name": "线框样式绘制边",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "显示样式、叠加、背景与面板",
+      "name": "叠加线框开关",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "显示样式、叠加、背景与面板",
+      "name": "显示摘要显示叠加",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "显示样式、叠加、背景与面板",
+      "name": "参考网格开关",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "显示样式、叠加、背景与面板",
+      "name": "背面补光开关",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "显示样式、叠加、背景与面板",
+      "name": "背景切换为纸白",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "显示样式、叠加、背景与面板",
+      "name": "背景色十六进制读数",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "显示样式、叠加、背景与面板",
+      "name": "隐藏左侧工作区扩展视口",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "显示样式、叠加、背景与面板",
+      "name": "恢复左侧工作区",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "菜单、预留接口与快照导出",
+      "name": "编辑菜单含预留项",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "菜单、预留接口与快照导出",
+      "name": "处理菜单含预留项",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "菜单、预留接口与快照导出",
+      "name": "关于窗口打开",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "菜单、预留接口与快照导出",
+      "name": "关于窗口关闭",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "菜单、预留接口与快照导出",
+      "name": "PNG 视图快照导出",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "混合 OBJ：凹多边形、线段、点元与树",
+      "name": "混合 OBJ 模型载入",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "混合 OBJ：凹多边形、线段、点元与树",
+      "name": "混合图元统计",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "混合 OBJ：凹多边形、线段、点元与树",
+      "name": "文件树包含文件/图元分组/对象/材质",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "混合 OBJ：凹多边形、线段、点元与树",
+      "name": "命中凹 8 边形",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "混合 OBJ：凹多边形、线段、点元与树",
+      "name": "单击锁定凹多边形",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "混合 OBJ：凹多边形、线段、点元与树",
+      "name": "面顶点坐标明细 8 行",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "混合 OBJ：凹多边形、线段、点元与树",
+      "name": "凹多边形面积正确",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "混合 OBJ：凹多边形、线段、点元与树",
+      "name": "展开面顶点坐标",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "混合 OBJ：凹多边形、线段、点元与树",
+      "name": "线段拾取可用",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "混合 OBJ：凹多边形、线段、点元与树",
+      "name": "锁定线段并显示端点/长度",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "混合 OBJ：凹多边形、线段、点元与树",
+      "name": "顶点 / 点元拾取可用",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "混合 OBJ：凹多边形、线段、点元与树",
+      "name": "拾取点元读数有效",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "混合 OBJ：凹多边形、线段、点元与树",
+      "name": "多文件场景与文件树",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "1e-8 薄片、超大坐标与极端缩放",
+      "name": "找到薄片内部采样点",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "1e-8 薄片、超大坐标与极端缩放",
+      "name": "俯视命中上层薄片（z = 1e-8）",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "1e-8 薄片、超大坐标与极端缩放",
+      "name": "超大 XY 坐标精确到 10 位",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "1e-8 薄片、超大坐标与极端缩放",
+      "name": "连续 45 档滚轮深度缩放后仍绘制薄片",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "1e-8 薄片、超大坐标与极端缩放",
+      "name": "缩放后拾取仍在同一薄片内部",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "1e-8 薄片、超大坐标与极端缩放",
+      "name": "深度缩放指标（相机距离）",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "1e-8 薄片、超大坐标与极端缩放",
+      "name": "翻转视点后下层薄片可见",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "1e-8 薄片、超大坐标与极端缩放",
+      "name": "下层薄片拾取 z = 0",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "极大坐标、10 / 12 位小数与复制",
+      "name": "Float64 坐标按 10 位小数显示",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "极大坐标、10 / 12 位小数与复制",
+      "name": "包围盒最小坐标 10 位显示",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "极大坐标、10 / 12 位小数与复制",
+      "name": "坐标精度可切换至 12 位",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "极大坐标、10 / 12 位小数与复制",
+      "name": "剪贴板坐标保留 12 位小数",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "极大坐标、10 / 12 位小数与复制",
+      "name": "展开面顶点坐标列表",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "极大坐标、10 / 12 位小数与复制",
+      "name": "全流程无页面异常",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "极大坐标、10 / 12 位小数与复制",
+      "name": "浏览器控制台无错误",
+      "ok": true,
+      "detail": ""
+    }
+  ]
+}

@@ -1,0 +1,2503 @@
+import './styles.css';
+import type {
+  ColorPreset,
+  DesktopBridge,
+  FacePick,
+  LinePick,
+  MeshBuffers,
+  PickMode,
+  PickedInfo,
+  RenderStyle,
+  SceneModel,
+  VertexPick,
+} from './types';
+import {
+  formatBytes,
+  formatCoordinate,
+  formatCount,
+  formatCountCompact,
+  formatDuration,
+  formatNormal,
+  formatSignedCompact,
+  relativeLuminance,
+  safeFileName,
+} from './geometry/format';
+import { OrbitCamera, type ViewPreset } from './render/camera';
+import { MeshRenderer, type RenderSettings, type RenderStats, type SelectionOverlay } from './render/renderer';
+import { ScenePicker } from './interaction/picker';
+import { icon } from './ui/icons';
+import { buildHeroArt, renderAxisGizmo } from './ui/hero';
+import { buildMenus, MenuController, type MenuEntry, type MenuState } from './ui/menus';
+
+// ───────────────────────────── Constants ─────────────────────────────
+
+const MODEL_COLORS: ColorPreset[] = [
+  { name: '陶土', hex: '#d4ad7a' },
+  { name: '青瓷', hex: '#66bdb2' },
+  { name: '钢蓝', hex: '#82a2c6' },
+  { name: '紫晶', hex: '#a993d9' },
+  { name: '琥珀', hex: '#df9b4e' },
+  { name: '珊瑚', hex: '#d67f6f' },
+  { name: '雾白', hex: '#c7cfd8' },
+];
+
+const BG_COLORS: ColorPreset[] = [
+  { name: '石墨', hex: '#171d27' },
+  { name: '深夜', hex: '#0b0f15' },
+  { name: '岩蓝', hex: '#222f3f' },
+  { name: '暮灰', hex: '#333b46' },
+  { name: '纸白', hex: '#e9e6df' },
+  { name: '暖沙', hex: '#d8cfbd' },
+];
+
+const STYLE_LABELS: Record<RenderStyle, string> = {
+  flat: '渲染样式',
+  wireframe: '线框样式',
+  smooth: '光滑样式',
+};
+
+const PICK_LABELS: Record<PickMode, string> = {
+  auto: '智能拾取',
+  vertex: '顶点拾取',
+  face: '面片拾取',
+  line: '线段拾取',
+};
+
+const DIGIT_STEPS = [4, 6, 8, 10, 12];
+const PREFS_KEY = 'meshview.prefs.v1';
+const RECENT_KEY = 'meshview.recent.v1';
+const SAMPLE_URL = 'samples/torus-knot.obj';
+
+interface RecentItem {
+  path: string;
+  name: string;
+  size: number;
+  when: number;
+}
+
+interface LoadState {
+  requestId: number;
+  name: string;
+  size: number;
+  progress: number;
+  status: string;
+  startedAt: number;
+  elapsed: number;
+}
+
+interface LoadJob {
+  requestId: number;
+  worker: Worker;
+  abort: () => void;
+}
+
+interface LoadBufferOptions {
+  name: string;
+  path: string;
+  size?: number;
+  buffer: ArrayBuffer;
+  sample?: boolean;
+}
+
+interface DragState {
+  mode: 'orbit' | 'pan';
+  button: number;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  lastX: number;
+  lastY: number;
+  moved: boolean;
+}
+
+interface AppState {
+  style: RenderStyle;
+  wireOverlay: boolean;
+  showGrid: boolean;
+  backlight: boolean;
+  backgroundColor: string;
+  pickMode: PickMode;
+  digits: number;
+  leftOpen: boolean;
+  rightOpen: boolean;
+  pointSize: number;
+  models: SceneModel[];
+  activeId: string | null;
+  locked: PickedInfo | null;
+  hover: PickedInfo | null;
+  pointerInside: boolean;
+  pointer: [number, number];
+  loading: LoadState | null;
+  recent: RecentItem[];
+}
+
+// ───────────────────────────── Small helpers ─────────────────────────────
+
+function $<T extends Element = HTMLElement>(id: string): T {
+  const el = document.getElementById(id);
+  if (!el) throw new Error(`界面元素缺失: #${id}`);
+  return el as unknown as T;
+}
+
+function escapeHtml(text: string): string {
+  return String(text).replace(/[&<>"]/g, (c) => (c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : '&quot;'));
+}
+
+function escapeAttr(text: string): string {
+  return escapeHtml(text).replace(/'/g, '&#39;');
+}
+
+function hex6(value: unknown, fallback: string): string {
+  return typeof value === 'string' && /^#[0-9a-fA-F]{6}$/.test(value) ? value.toLowerCase() : fallback;
+}
+
+function plainCoordinate(value: number, digits: number): string {
+  return formatCoordinate(value, digits).replace(/−/g, '-');
+}
+
+function fixedCoordinate(value: number, digits: number): string {
+  if (!Number.isFinite(value)) return String(value);
+  if (Object.is(value, -0)) value = 0;
+  return plainCoordinate(value, digits);
+}
+
+function normalizeHex(value: string | null | undefined): string {
+  return String(value ?? '').trim().toLowerCase();
+}
+
+function pickIdentity(info: PickedInfo | null): string {
+  if (!info) return '';
+  if (info.kind === 'face') return `${info.modelId}|face|${info.triangleIndex}`;
+  if (info.kind === 'vertex') return `${info.modelId}|vertex|${info.vertexIndex}`;
+  return `${info.modelId}|line|${info.segmentIndex}`;
+}
+
+function polygonKey(info: PickedInfo | null): string {
+  if (!info) return '';
+  if (info.kind === 'face') return `${info.modelId}|face|${info.faceIndex}`;
+  return pickIdentity(info);
+}
+
+function samePoint(a: readonly number[], b: readonly number[]): boolean {
+  return a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
+}
+
+function kindLabel(info: PickedInfo): string {
+  if (info.kind === 'face') return '面片';
+  if (info.kind === 'line') return '线段';
+  return info.standalonePoint ? '点元' : '顶点';
+}
+
+function indexLabel(info: PickedInfo): string {
+  if (info.kind === 'face') return `#${info.faceIndex + 1}`;
+  if (info.kind === 'line') return `#${info.segmentIndex + 1}`;
+  return `#${info.vertexIndex + 1}`;
+}
+
+function shortKind(info: PickedInfo): string {
+  return `${kindLabel(info)} ${indexLabel(info)}`;
+}
+
+function meshSummary(stats: MeshBuffers['stats']): string {
+  if (stats.triangles > 0) return `${formatCount(stats.triangles)} 三角面`;
+  if (stats.lineSegments > 0) return `${formatCount(stats.lineSegments)} 线段`;
+  if (stats.points > 0) return `${formatCount(stats.points)} 点元`;
+  return '空几何';
+}
+
+function bufferToTransferable(data: Uint8Array | ArrayBuffer): ArrayBuffer {
+  if (data instanceof ArrayBuffer) return data;
+  if (data.byteOffset === 0 && data.byteLength === data.buffer.byteLength) return data.buffer as ArrayBuffer;
+  return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
+}
+
+function halfExtent(lo: number, hi: number): number {
+  const direct = (hi - lo) * 0.5;
+  if (Number.isFinite(direct)) return direct;
+  return hi * 0.5 - lo * 0.5;
+}
+
+function safeDifference(hi: number, lo: number): number {
+  const direct = hi - lo;
+  if (Number.isFinite(direct)) return direct;
+  return hi * 0.5 - lo * 0.5;
+}
+
+function timeAgo(when: number): string {
+  const sec = Math.max(0, Math.floor((Date.now() - when) / 1000));
+  if (sec < 60) return '刚刚';
+  if (sec < 3600) return `${Math.floor(sec / 60)} 分钟前`;
+  if (sec < 86400) return `${Math.floor(sec / 3600)} 小时前`;
+  if (sec < 86400 * 30) return `${Math.floor(sec / 86400)} 天前`;
+  return new Date(when).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' });
+}
+
+// ───────────────────────────── Application ─────────────────────────────
+
+class MeshViewApp {
+  private readonly bridge: DesktopBridge | undefined = window.meshview;
+  private readonly camera = new OrbitCamera();
+  private readonly picker = new ScenePicker();
+  private renderer: MeshRenderer | null = null;
+  private menus: MenuController | null = null;
+  private resizeObserver: ResizeObserver | null = null;
+
+  private readonly state: AppState = {
+    style: 'smooth',
+    wireOverlay: false,
+    showGrid: true,
+    backlight: true,
+    backgroundColor: BG_COLORS[0].hex,
+    pickMode: 'auto',
+    digits: 10,
+    leftOpen: true,
+    rightOpen: true,
+    pointSize: 5.5,
+    models: [],
+    activeId: null,
+    locked: null,
+    hover: null,
+    pointerInside: false,
+    pointer: [0, 0],
+    loading: null,
+    recent: [],
+  };
+
+  private readonly expanded = new Set<string>();
+  private drag: DragState | null = null;
+  private currentJob: LoadJob | null = null;
+  private requestSeq = 0;
+  private bvhRequestSeq = 0;
+  private modelSeq = 0;
+  private renderRaf = 0;
+  private hoverRaf = 0;
+  private hoverTimer = 0;
+  private lastStats: RenderStats | null = null;
+  private readonly bvhBuilding = new Set<string>();
+  private readonly bvhWorkers = new Map<string, Worker>();
+  private readonly bvhNodes = new Map<string, number>();
+  private readonly pendingHoverTimer = { value: 0 };
+  private dropDepth = 0;
+  private lastDetailsKey = '';
+  private fatalShown = false;
+  private bvhPending = false;
+  private pointerDownOnCanvas = false;
+
+  async start(): Promise<void> {
+    this.initStaticIcons();
+    this.loadPrefs();
+    this.loadRecent();
+    this.applyPanelState();
+    this.initSwatches();
+    $('hero-art').innerHTML = buildHeroArt();
+    this.setupRenderer();
+    this.bindUi();
+    this.bindViewport();
+    this.menus = new MenuController($('menubar'), () => buildMenus(this.menuState()), (action) => {
+      void this.runAction(action);
+    });
+    this.syncAllUi();
+    this.handleResize();
+    this.bridge?.onOpenFilePath?.((filePath) => {
+      void this.openPath(filePath);
+    });
+
+    window.addEventListener('resize', () => this.handleResize());
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => this.handleResize());
+      this.resizeObserver.observe($('viewport-wrap'));
+    }
+
+    if (this.bridge) {
+      try {
+        const launch = await this.bridge.getLaunchFile();
+        if (launch) await this.openPath(launch);
+      } catch (err) {
+        this.showToast(`读取启动文件失败：${this.errorMessage(err)}`, 'error');
+      }
+    }
+
+    const params = new URLSearchParams(location.search);
+    if (params.get('sample') === '1' && this.state.models.length === 0) {
+      await this.loadSample();
+    }
+    // A tiny diagnostic surface for automated UI verification and power users.
+    window.__meshview = {
+      getState: () => ({
+        models: this.state.models.map((m) => ({
+          id: m.id,
+          name: m.name,
+          triangles: m.mesh.stats.triangles,
+          vertices: m.mesh.stats.vertices,
+          loadMs: m.loadMs,
+          parseMs: m.mesh.stats.parseMs,
+        })),
+        style: this.state.style,
+        backgroundColor: this.state.backgroundColor,
+        wireOverlay: this.state.wireOverlay,
+        showGrid: this.state.showGrid,
+        backlight: this.state.backlight,
+        pickMode: this.state.pickMode,
+        digits: this.state.digits,
+        locked: this.state.locked,
+        hover: this.state.hover,
+        pointer: [...this.state.pointer],
+        pointerInside: this.state.pointerInside,
+        loading: this.state.loading,
+        lastStats: this.lastStats,
+      }),
+      getDebug: () => {
+        const m = this.state.models[0];
+        return {
+          camera: {
+            target: [...this.camera.target],
+            distance: this.camera.distance,
+            yaw: this.camera.yaw,
+            pitch: this.camera.pitch,
+            near: this.camera.near,
+            far: this.camera.far,
+            aspect: this.camera.aspect,
+            fovY: this.camera.fovY,
+          },
+          unit: this.renderer?.sceneUnit,
+          center: m ? [...m.mesh.center] : null,
+          radius: m?.mesh.radius,
+          firstPos: m ? Array.from(m.mesh.positions.slice(0, 6)) : null,
+          firstIdx: m ? Array.from(m.mesh.triangleIndices.slice(0, 6)) : null,
+          proj: this.renderer ? Array.from(this.camera.projectionMatrix(new Float32Array(16), this.renderer.sceneUnit)) : null,
+          renderer: this.renderer?.getRendererInfo() ?? null,
+        };
+      },
+      pickAtLocal: (x: number, y: number) => this.pickAt(x, y),
+      projectPoint: (p: [number, number, number]) =>
+        this.renderer ? this.camera.project(p, this.renderer.viewportWidth, this.renderer.viewportHeight) : null,
+    };
+  }
+
+  // ───────────────────────────── Setup ─────────────────────────────
+
+  private initStaticIcons(): void {
+    const sizeFor = (el: HTMLElement): number => {
+      if (el.classList.contains('loading-spin')) return 19;
+      if (el.classList.contains('tree-empty-ico')) return 20;
+      if (el.classList.contains('pick-empty-ico')) return 18;
+      if (el.classList.contains('all-hidden-ico')) return 34;
+      if (el.classList.contains('drop-ico')) return 36;
+      if (el.classList.contains('inspector-footnote')) return 14;
+      return 16;
+    };
+    document.querySelectorAll<HTMLElement>('[data-icon]').forEach((el) => {
+      const name = el.dataset.icon;
+      if (name) el.innerHTML = icon(name, sizeFor(el));
+    });
+    $('btn-add-sidebar').innerHTML = icon('plus', 17);
+    $('btn-about-top').innerHTML = icon('info', 15);
+    $('modal-close').innerHTML = icon('close', 15);
+  }
+
+  private loadPrefs(): void {
+    try {
+      const raw = localStorage.getItem(PREFS_KEY);
+      if (!raw) return;
+      const p = JSON.parse(raw) as Record<string, unknown>;
+      if (p.style === 'flat' || p.style === 'wireframe' || p.style === 'smooth') this.state.style = p.style;
+      if (typeof p.wireOverlay === 'boolean') this.state.wireOverlay = p.wireOverlay;
+      if (typeof p.showGrid === 'boolean') this.state.showGrid = p.showGrid;
+      if (typeof p.backlight === 'boolean') this.state.backlight = p.backlight;
+      if (typeof p.backgroundColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(p.backgroundColor)) {
+        this.state.backgroundColor = p.backgroundColor.toLowerCase();
+      }
+      if (p.pickMode === 'auto' || p.pickMode === 'vertex' || p.pickMode === 'face' || p.pickMode === 'line') {
+        this.state.pickMode = p.pickMode;
+      }
+      if (typeof p.digits === 'number' && DIGIT_STEPS.includes(p.digits)) this.state.digits = p.digits;
+      if (typeof p.leftOpen === 'boolean') this.state.leftOpen = p.leftOpen;
+      if (typeof p.rightOpen === 'boolean') this.state.rightOpen = p.rightOpen;
+    } catch {
+      /* a corrupt preference blob falls back to defaults */
+    }
+  }
+
+  private savePrefs(): void {
+    try {
+      const s = this.state;
+      localStorage.setItem(
+        PREFS_KEY,
+        JSON.stringify({
+          style: s.style,
+          wireOverlay: s.wireOverlay,
+          showGrid: s.showGrid,
+          backlight: s.backlight,
+          backgroundColor: s.backgroundColor,
+          pickMode: s.pickMode,
+          digits: s.digits,
+          leftOpen: s.leftOpen,
+          rightOpen: s.rightOpen,
+        }),
+      );
+    } catch {
+      /* localStorage can be unavailable in hardened environments */
+    }
+  }
+
+  private loadRecent(): void {
+    try {
+      const raw = localStorage.getItem(RECENT_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) return;
+      this.state.recent = parsed
+        .filter((r): r is RecentItem => {
+          if (!r || typeof r !== 'object') return false;
+          const x = r as Record<string, unknown>;
+          return typeof x.path === 'string' && typeof x.name === 'string' && typeof x.when === 'number';
+        })
+        .slice(0, 8)
+        .map((r) => ({ path: r.path, name: r.name, size: Number(r.size) || 0, when: r.when }));
+    } catch {
+      this.state.recent = [];
+    }
+  }
+
+  private saveRecent(): void {
+    try {
+      localStorage.setItem(RECENT_KEY, JSON.stringify(this.state.recent));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  private applyPanelState(): void {
+    const ws = $('workspace');
+    ws.classList.toggle('hide-left', !this.state.leftOpen);
+    ws.classList.toggle('hide-right', !this.state.rightOpen);
+    $('btn-left').classList.toggle('active', this.state.leftOpen);
+    $('btn-right').classList.toggle('active', this.state.rightOpen);
+    $('btn-left').setAttribute('aria-pressed', String(this.state.leftOpen));
+    $('btn-right').setAttribute('aria-pressed', String(this.state.rightOpen));
+  }
+
+  private setupRenderer(): void {
+    document.documentElement.classList.toggle('is-desktop', Boolean(this.bridge?.isDesktop));
+    try {
+      const canvas = $<HTMLCanvasElement>('viewport');
+      const renderer = new MeshRenderer(canvas);
+      this.renderer = renderer;
+      const rect = $('viewport-wrap').getBoundingClientRect();
+      const w = Math.max(2, rect.width || 900);
+      const h = Math.max(2, rect.height || 600);
+      renderer.resize(w, h, window.devicePixelRatio || 1);
+      this.camera.setAspect(w / h);
+      this.camera.resetView([0, 0, 0], 1, w / h);
+      const info = renderer.getRendererInfo();
+      const short = this.shortRendererName(info.renderer);
+      $('status-renderer').textContent = short;
+      $('status-renderer').title = `${info.renderer} · ${info.version}`;
+      $('gpu-chip').title = `WebGL 2 · ${info.renderer}`;
+      $('gpu-chip').innerHTML = `<span class="tb-chip-dot"></span>WebGL 2`;
+    } catch (err) {
+      this.renderer = null;
+      this.showFatal(err);
+    }
+  }
+
+  private shortRendererName(renderer: string): string {
+    const cleaned = renderer
+      .replace(/^ANGLE\s*\(/i, '')
+      .replace(/\)\s*$/, '')
+      .replace(/Direct3D11 vs_5_0 ps_5_0,\s*/i, 'D3D11 ')
+      .replace(/Direct3D11,\s*/i, 'D3D11 ')
+      .replace(/\s+/g, ' ');
+    return cleaned.length > 34 ? `${cleaned.slice(0, 32)}…` : cleaned;
+  }
+
+  private showFatal(err: unknown): void {
+    if (this.fatalShown) return;
+    this.fatalShown = true;
+    this.openModal(
+      `<div class="modal-eyebrow">RENDERER UNAVAILABLE</div>
+       <h2 id="modal-title">无法初始化 WebGL 2 视图</h2>
+       <p class="modal-lead">${escapeHtml(this.errorMessage(err))}</p>
+       <div class="modal-note">请确认系统已启用硬件加速，并且显卡驱动支持 WebGL 2。应用界面的其余功能仍可使用，但三维视图与拾取暂不可用。</div>`,
+    );
+  }
+
+  // ───────────────────────────── UI binding ─────────────────────────────
+
+  private bindUi(): void {
+    const on = (id: string, handler: (e: MouseEvent) => void): void => {
+      $(id).addEventListener('click', handler);
+    };
+    for (const id of ['btn-open', 'btn-welcome-open', 'tree-empty', 'btn-add-sidebar']) {
+      on(id, () => {
+        void this.openFileDialog();
+      });
+    }
+    on('btn-welcome-sample', () => {
+      void this.loadSample();
+    });
+    on('btn-about-top', () => {
+      void this.showAbout();
+    });
+    on('btn-fit', () => this.fitScene());
+    on('btn-reset-view', () => this.resetView());
+    on('btn-left', () => this.setLeftOpen(!this.state.leftOpen));
+    on('btn-right', () => this.setRightOpen(!this.state.rightOpen));
+    on('btn-overlay', () => this.toggleDisplay('wireOverlay'));
+    on('btn-grid', () => this.toggleDisplay('showGrid'));
+    on('btn-backlight', () => this.toggleDisplay('backlight'));
+    on('btn-screenshot', () => {
+      void this.saveScreenshot();
+    });
+    on('btn-show-all', () => this.showAllModels());
+    on('btn-clear-recent', () => {
+      this.state.recent = [];
+      this.saveRecent();
+      this.renderRecent();
+    });
+    on('btn-unlock', () => this.unlockSelection());
+    on('btn-copy-coords', () => {
+      void this.copyCoords();
+    });
+    on('btn-copy-detail', () => {
+      void this.copyDetail();
+    });
+    on('btn-set-digits', () => this.cycleDigits());
+    on('loading-cancel', () => this.cancelLoading());
+    on('modal-close', () => this.closeModal());
+    $('modal-backdrop').addEventListener('click', (e) => {
+      if (e.target === $('modal-backdrop')) this.closeModal();
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('.tool-mode').forEach((btn) => {
+      btn.addEventListener('click', () => this.setStyle(btn.dataset.style as RenderStyle));
+    });
+    $('sw-overlay').addEventListener('click', () => this.toggleDisplay('wireOverlay'));
+    $('sw-backlight').addEventListener('click', () => this.toggleDisplay('backlight'));
+    $('pick-modes').addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-pick]');
+      if (btn?.dataset.pick) this.setPickMode(btn.dataset.pick as PickMode);
+    });
+    $('view-presets').addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-preset]');
+      if (btn?.dataset.preset) this.setViewPreset(btn.dataset.preset as ViewPreset);
+    });
+    $('model-swatches').addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('.swatch');
+      if (btn?.dataset.color) this.setActiveModelColor(btn.dataset.color);
+    });
+    const bgClick = (e: MouseEvent): void => {
+      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('.swatch');
+      if (btn?.dataset.color) this.setBackground(btn.dataset.color);
+    };
+    $('bg-swatches').addEventListener('click', bgClick);
+    $('bg-popover-swatches').addEventListener('click', bgClick);
+    $('btn-bg').addEventListener('click', () => {
+      const pop = $('bg-popover');
+      pop.hidden = !pop.hidden;
+      $('btn-bg').setAttribute('aria-expanded', String(!pop.hidden));
+    });
+    $('bg-custom-input').addEventListener('input', (e) => {
+      this.setBackground((e.target as HTMLInputElement).value);
+    });
+    document.addEventListener('pointerdown', (e) => {
+      const wrap = document.querySelector('.bg-control-wrap');
+      if (!$('bg-popover').hidden && wrap && !wrap.contains(e.target as Node)) {
+        $('bg-popover').hidden = true;
+        $('btn-bg').setAttribute('aria-expanded', 'false');
+      }
+    });
+
+    const tree = $('file-tree');
+    tree.addEventListener('click', (e) => {
+      const target = e.target as HTMLElement;
+      const actionEl = target.closest<HTMLElement>('[data-action]');
+      const nodeEl = target.closest<HTMLElement>('[data-model-id]');
+      if (!actionEl || !nodeEl) return;
+      const id = nodeEl.dataset.modelId;
+      if (!id) return;
+      const action = actionEl.dataset.action;
+      if (action === 'select') this.selectModel(id);
+      else if (action === 'toggle-expand') this.toggleExpanded(id);
+      else if (action === 'toggle-visible') this.toggleModelVisibility(id);
+      else if (action === 'remove') this.removeModel(id);
+    });
+    tree.addEventListener('dblclick', (e) => {
+      const target = e.target as HTMLElement;
+      if (target.closest('button')) return;
+      const nodeEl = target.closest<HTMLElement>('[data-model-id]');
+      if (nodeEl?.dataset.modelId) this.fitModel(nodeEl.dataset.modelId);
+    });
+    $('recent-list').addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('.recent-item');
+      if (!btn) return;
+      const idx = Number(btn.dataset.recent);
+      if (Number.isInteger(idx)) void this.openRecent(idx);
+    });
+
+    $<HTMLInputElement>('file-input').addEventListener('change', (e) => {
+      const input = e.target as HTMLInputElement;
+      const files = Array.from(input.files ?? []);
+      input.value = '';
+      void this.loadBrowserFiles(files);
+    });
+
+    window.addEventListener('keydown', (e) => this.onKeyDown(e));
+    this.bindDragAndDrop();
+    this.bindSplitters();
+  }
+
+  private bindDragAndDrop(): void {
+    const hasFiles = (e: DragEvent): boolean => Array.from(e.dataTransfer?.types ?? []).includes('Files');
+    window.addEventListener('dragenter', (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      this.dropDepth++;
+      $('drop-overlay').hidden = false;
+    });
+    window.addEventListener('dragover', (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    });
+    window.addEventListener('dragleave', (e) => {
+      if (!hasFiles(e)) return;
+      this.dropDepth = Math.max(0, this.dropDepth - 1);
+      if (this.dropDepth === 0) $('drop-overlay').hidden = true;
+    });
+    window.addEventListener('drop', (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      this.dropDepth = 0;
+      $('drop-overlay').hidden = true;
+      const files = Array.from(e.dataTransfer?.files ?? []);
+      void this.loadBrowserFiles(files);
+    });
+  }
+
+  private bindSplitters(): void {
+    const workspace = $('workspace');
+    const start = (side: 'left' | 'right', e: PointerEvent): void => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const splitter = e.currentTarget as HTMLElement;
+      const startX = e.clientX;
+      const startLeft = $('left-panel').getBoundingClientRect().width;
+      const startRight = $('right-panel').getBoundingClientRect().width;
+      workspace.classList.add('resizing');
+      splitter.setPointerCapture(e.pointerId);
+      const move = (ev: PointerEvent): void => {
+        const dx = ev.clientX - startX;
+        if (side === 'left') {
+          const w = Math.max(220, Math.min(370, startLeft + dx));
+          workspace.style.setProperty('--left-w', `${Math.round(w)}px`);
+        } else {
+          const w = Math.max(286, Math.min(410, startRight - dx));
+          workspace.style.setProperty('--right-w', `${Math.round(w)}px`);
+        }
+      };
+      const end = (): void => {
+        workspace.classList.remove('resizing');
+        splitter.removeEventListener('pointermove', move);
+        splitter.removeEventListener('pointerup', end);
+        splitter.removeEventListener('pointercancel', end);
+        try {
+          splitter.releasePointerCapture(e.pointerId);
+        } catch {
+          /* already released */
+        }
+        this.handleResize();
+      };
+      splitter.addEventListener('pointermove', move);
+      splitter.addEventListener('pointerup', end);
+      splitter.addEventListener('pointercancel', end);
+    };
+    $('split-left').addEventListener('pointerdown', (e) => start('left', e));
+    $('split-right').addEventListener('pointerdown', (e) => start('right', e));
+  }
+
+  private initSwatches(): void {
+    $('model-swatches').innerHTML = MODEL_COLORS.map(
+      (c) =>
+        `<button class="swatch" type="button" data-color="${c.hex}" title="${escapeAttr(c.name)} · ${c.hex}" aria-label="${escapeAttr(c.name)}" style="--swatch:${c.hex}"></button>`,
+    ).join('');
+    const bgMarkup = BG_COLORS.map(
+      (c) =>
+        `<button class="swatch" type="button" data-color="${c.hex}" title="${escapeAttr(c.name)} · ${c.hex}" aria-label="${escapeAttr(c.name)}" style="--swatch:${c.hex}"></button>`,
+    ).join('');
+    $('bg-swatches').innerHTML = bgMarkup;
+    $('bg-popover-swatches').innerHTML = bgMarkup;
+  }
+
+  private menuState(): MenuState {
+    const s = this.state;
+    return {
+      hasModels: s.models.length > 0,
+      hasVisible: s.models.some((m) => m.visible),
+      activeId: s.activeId,
+      pickAvailable: Boolean(s.locked ?? s.hover),
+      locked: Boolean(s.locked),
+      style: s.style,
+      wireOverlay: s.wireOverlay,
+      showGrid: s.showGrid,
+      backlight: s.backlight,
+      pickMode: s.pickMode,
+      digits: s.digits,
+      leftOpen: s.leftOpen,
+      rightOpen: s.rightOpen,
+    };
+  }
+
+  // ───────────────────────────── Viewport camera / picking ─────────────────────────────
+
+  private bindViewport(): void {
+    const canvas = $<HTMLCanvasElement>('viewport');
+    const wrap = $('viewport-wrap');
+    const localPoint = (e: PointerEvent | WheelEvent | MouseEvent): [number, number] => {
+      const rect = canvas.getBoundingClientRect();
+      return [e.clientX - rect.left, e.clientY - rect.top];
+    };
+
+    canvas.addEventListener('pointerdown', (e) => {
+      if (!this.renderer) return;
+      if (e.button === 0 || e.button === 1 || e.button === 2) {
+        e.preventDefault();
+        canvas.focus({ preventScroll: true });
+        const pan = e.button === 1 || e.button === 2 || (e.button === 0 && e.shiftKey);
+        this.drag = {
+          mode: pan ? 'pan' : 'orbit',
+          button: e.button,
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          lastX: e.clientX,
+          lastY: e.clientY,
+          moved: false,
+        };
+        this.pointerDownOnCanvas = true;
+        try {
+          canvas.setPointerCapture(e.pointerId);
+        } catch {
+          /* ignore */
+        }
+        this.cancelPendingHover();
+      }
+    });
+
+    canvas.addEventListener('pointermove', (e) => {
+      if (!this.renderer) return;
+      const [x, y] = localPoint(e);
+      this.state.pointer = [x, y];
+      this.state.pointerInside = x >= 0 && y >= 0 && x <= this.renderer.viewportWidth && y <= this.renderer.viewportHeight;
+      if (this.drag) {
+        const d = this.drag;
+        const total = Math.hypot(e.clientX - d.startX, e.clientY - d.startY);
+        if (!d.moved && total > 2) {
+          d.moved = true;
+          wrap.classList.add('dragging');
+          this.state.hover = null;
+          this.updateMarkers();
+          if (!this.state.locked) this.renderPickPanel();
+        }
+        const dx = e.clientX - d.lastX;
+        const dy = e.clientY - d.lastY;
+        d.lastX = e.clientX;
+        d.lastY = e.clientY;
+        if (d.moved) {
+          if (d.mode === 'orbit') this.camera.orbitBy(dx, dy);
+          else this.camera.panBy(dx, dy, this.renderer.viewportHeight);
+          this.camera.updateClip();
+          this.picker.invalidate();
+          this.scheduleRender();
+        }
+        return;
+      }
+      this.queueHoverPick();
+    });
+
+    const finishPointer = (e: PointerEvent): void => {
+      try {
+        canvas.releasePointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+      const d = this.drag;
+      if (!d) return;
+      this.drag = null;
+      wrap.classList.remove('dragging');
+      const [x, y] = localPoint(e);
+      this.state.pointer = [x, y];
+      if (d.moved) {
+        this.picker.invalidate();
+        this.state.hover = null;
+        this.scheduleRender();
+        this.queueHoverPick();
+        return;
+      }
+      if (d.button === 0) {
+        const info = this.pickAt(x, y);
+        this.handleViewportSelection(info);
+      }
+    };
+    canvas.addEventListener('pointerup', finishPointer);
+    canvas.addEventListener('pointercancel', finishPointer);
+    canvas.addEventListener('pointerenter', (e) => {
+      this.state.pointerInside = true;
+      const [x, y] = localPoint(e);
+      this.state.pointer = [x, y];
+      this.queueHoverPick();
+    });
+    canvas.addEventListener('pointerleave', () => {
+      if (this.drag) return;
+      this.state.pointerInside = false;
+      this.state.hover = null;
+      this.cancelPendingHover();
+      this.updateMarkers();
+      if (!this.state.locked) this.renderPickPanel();
+      this.updateStatusCoords();
+    });
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    canvas.addEventListener(
+      'wheel',
+      (e) => {
+        if (!this.renderer) return;
+        e.preventDefault();
+        if (!this.state.models.some((m) => m.visible)) return;
+        const [x, y] = localPoint(e);
+        this.state.pointer = [x, y];
+        this.state.pointerInside = true;
+        const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+        const speed = e.shiftKey ? 0.011 : 0.003;
+        const factor = Math.exp(Math.max(-240, Math.min(240, dy)) * speed);
+        // Anchor the dolly on the real geometry under the cursor when available. This keeps
+        // the picked layer under the pointer at any zoom depth and avoids target drift.
+        const anchorPick = this.pickAt(x, y);
+        if (anchorPick) this.camera.zoomTowardPoint(factor, anchorPick.point);
+        else this.camera.zoomBy(factor, 0, 0, false);
+        this.camera.updateClip();
+        this.picker.invalidate();
+        this.state.hover = null;
+        this.updateMarkers();
+        if (!this.state.locked) this.renderPickPanel();
+        this.updateStatusCoords();
+        this.scheduleRender();
+        this.scheduleHoverAfterCamera();
+      },
+      { passive: false },
+    );
+  }
+
+  private pickAt(x: number, y: number): PickedInfo | null {
+    if (!this.renderer || !this.state.models.some((m) => m.visible)) return null;
+    const res = this.picker.pick(
+      this.state.models,
+      this.camera,
+      this.renderer.viewportWidth,
+      this.renderer.viewportHeight,
+      x,
+      y,
+      this.state.pickMode,
+    );
+    this.bvhPending = res.pending;
+    return res.info;
+  }
+
+  private cancelPendingHover(): void {
+    if (this.hoverRaf) {
+      cancelAnimationFrame(this.hoverRaf);
+      this.hoverRaf = 0;
+    }
+    if (this.hoverTimer) {
+      clearTimeout(this.hoverTimer);
+      this.hoverTimer = 0;
+    }
+  }
+
+  private scheduleHoverAfterCamera(): void {
+    if (this.hoverTimer) clearTimeout(this.hoverTimer);
+    this.hoverTimer = window.setTimeout(() => {
+      this.hoverTimer = 0;
+      this.queueHoverPick();
+    }, 90);
+  }
+
+  private queueHoverPick(): void {
+    if (this.hoverRaf) return;
+    this.hoverRaf = requestAnimationFrame(() => {
+      this.hoverRaf = 0;
+      this.performHoverPick();
+    });
+  }
+
+  private performHoverPick(): void {
+    if (!this.renderer || !this.state.pointerInside || this.drag) return;
+    if (!this.state.models.some((m) => m.visible)) {
+      this.state.hover = null;
+      if (!this.state.locked) {
+        this.renderPickPanel();
+        this.updateStatusCoords();
+      }
+      return;
+    }
+    const info = this.pickAt(this.state.pointer[0], this.state.pointer[1]);
+    this.state.hover = info;
+    if (!this.state.locked) {
+      this.renderPickPanel();
+      this.updateStatusCoords();
+    }
+    this.updateMarkers();
+  }
+
+  private handleViewportSelection(info: PickedInfo | null): void {
+    if (!info) {
+      if (this.state.locked) {
+        this.state.locked = null;
+        this.afterLockChanged();
+      }
+      this.queueHoverPick();
+      return;
+    }
+    if (this.state.locked && pickIdentity(this.state.locked) === pickIdentity(info)) {
+      this.state.locked = null;
+    } else {
+      this.state.locked = info;
+      this.setActiveModel(info.modelId);
+    }
+    this.state.hover = info;
+    this.afterLockChanged();
+  }
+
+  private afterLockChanged(): void {
+    this.picker.invalidate();
+    this.renderPickPanel();
+    this.updateMarkers();
+    this.updateStatusCoords();
+    this.scheduleRender();
+  }
+
+  private unlockSelection(silent = false): void {
+    if (!this.state.locked) return;
+    this.state.locked = null;
+    this.afterLockChanged();
+    if (!silent && this.state.pointerInside) this.queueHoverPick();
+  }
+
+  private updateMarkers(): void {
+    if (!this.renderer) return;
+    const w = this.renderer.viewportWidth;
+    const h = this.renderer.viewportHeight;
+    const locked = this.state.locked;
+    const lockEl = $('marker-locked');
+    const hoverEl = $('marker-hover');
+    let lockedVisible = false;
+    let hoverVisible = false;
+    if (locked) {
+      const modelVisible = this.state.models.some((m) => m.id === locked.modelId && m.visible);
+      if (modelVisible) {
+        const p = this.camera.project(locked.point, w, h);
+        if (p.onScreen && p.depth > 0) {
+          lockedVisible = true;
+          lockEl.style.transform = `translate3d(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px, 0)`;
+          $('marker-label').textContent = `${shortKind(locked)} · 已锁定`;
+        }
+      }
+    }
+    if (!locked && this.state.hover && this.state.pointerInside && !this.drag) {
+      const p = this.camera.project(this.state.hover.point, w, h);
+      if (p.onScreen && p.depth > 0) {
+        hoverVisible = true;
+        hoverEl.style.transform = `translate3d(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px, 0)`;
+      }
+    }
+    lockEl.hidden = !lockedVisible;
+    hoverEl.hidden = !hoverVisible;
+  }
+
+  private currentPick(): PickedInfo | null {
+    return this.state.locked ?? this.state.hover;
+  }
+
+  private coordinateLabel(value: number): string {
+    return formatCoordinate(value, this.state.digits);
+  }
+
+  // ───────────────────────────── Inspector rendering ─────────────────────────────
+
+  private renderPickPanel(): void {
+    const info = this.currentPick();
+    const locked = Boolean(this.state.locked);
+    const pill = $('pick-state-pill');
+    pill.classList.toggle('locked', locked);
+    $('pick-state-text').textContent = locked ? '已锁定拾取' : info ? '实时读取' : '悬停读取';
+    $('pick-mode-meta').textContent = PICK_LABELS[this.state.pickMode];
+    const digits = this.state.digits;
+    $('btn-set-digits').textContent = `${digits} 位小数`;
+    if (!info) {
+      $('pick-empty').hidden = false;
+      $('pick-detail').hidden = true;
+      this.lastDetailsKey = '';
+      return;
+    }
+    $('pick-empty').hidden = true;
+    $('pick-detail').hidden = false;
+    const model = this.state.models.find((m) => m.id === info.modelId);
+    const kindEl = $('pick-kind');
+    kindEl.textContent = `${kindLabel(info)} ${indexLabel(info)}`;
+    kindEl.classList.toggle('warm', info.kind === 'line' || (info.kind === 'vertex' && info.standalonePoint));
+    $('pick-model').textContent = model?.name ?? '未知模型';
+    $('pick-lock-badge').textContent = locked ? '已锁定' : '实时';
+    $('pick-lock-badge').classList.toggle('locked', locked);
+    $('pick-point-label').textContent =
+      info.kind === 'face' ? '面上拾取点 · 精确坐标' : info.kind === 'vertex' ? '顶点坐标' : '线上拾取点 · 精确坐标';
+    $('pick-x').textContent = this.coordinateLabel(info.point[0]);
+    $('pick-y').textContent = this.coordinateLabel(info.point[1]);
+    $('pick-z').textContent = this.coordinateLabel(info.point[2]);
+    const axes = ['X', 'Y', 'Z'];
+    const tinyParts: string[] = [];
+    for (let k = 0; k < 3; k++) {
+      const v = info.point[k];
+      const el = $(['pick-x', 'pick-y', 'pick-z'][k]);
+      el.title = Number.isFinite(v) ? `${v.toExponential(12)}` : '';
+      if (v !== 0 && Math.abs(v) < 0.5 * 10 ** -digits) {
+        tinyParts.push(`${axes[k]} = ${v.toExponential(10).replace('e+', 'e')}`);
+      }
+    }
+    const tinyNote = $('tiny-coord-note');
+    tinyNote.hidden = tinyParts.length === 0;
+    tinyNote.textContent = tinyParts.length
+      ? `固定小数位下显示为 0 · 科学计数法：${tinyParts.join('，')}`
+      : '';
+    $('btn-unlock').hidden = !locked;
+
+    const sub = $('pick-sub');
+    if (info.kind === 'face') {
+      const bary = info.barycentric.map((v) => v.toFixed(4)).join(', ');
+      sub.innerHTML =
+        `<div class="sub-row"><span>质心</span><code>${escapeHtml(this.formatTriple(info.faceCentroid, digits))}</code></div>` +
+        `<div class="sub-row"><span>法向</span><code>${escapeHtml(this.formatNormalTriple(info.faceNormal))}</code></div>` +
+        `<div class="sub-row"><span>面积</span><code>${escapeHtml(formatSignedCompact(info.area, 6))}</code></div>` +
+        `<div class="sub-row"><span>拓扑</span><code>${info.polygonSize} 边多边形 · 三角片 #${info.triangleIndex + 1} · 重心 (${bary})</code></div>`;
+    } else if (info.kind === 'vertex') {
+      sub.innerHTML =
+        `<div class="sub-row"><span>类型</span><code>${info.standalonePoint ? '独立点元（OBJ p）' : '网格顶点（OBJ v）'}</code></div>` +
+        `<div class="sub-row"><span>索引</span><code>OBJ 顶点 v${info.vertexIndex + 1}（0 基内部索引 ${info.vertexIndex}）</code></div>`;
+    } else {
+      sub.innerHTML =
+        `<div class="sub-row"><span>端点</span><code>v${info.endpoints[0] + 1} ↔ v${info.endpoints[1] + 1}（OBJ 1 基索引）</code></div>` +
+        `<div class="sub-row"><span>长度</span><code>${escapeHtml(formatSignedCompact(info.length, 6))}</code></div>` +
+        `<div class="sub-row"><span>分段</span><code>OBJ 线段 #${info.segmentIndex + 1}</code></div>`;
+    }
+
+    const details = $<HTMLDetailsElement>('pick-vertex-details');
+    if (info.kind === 'face') {
+      details.hidden = false;
+      $('pick-vertices-summary').textContent = `查看该面的 ${info.polygonSize} 个顶点坐标`;
+      const key = polygonKey(info);
+      if (key !== this.lastDetailsKey) {
+        this.lastDetailsKey = key;
+        const mesh = model?.mesh;
+        if (mesh) {
+          $('pick-vertices').innerHTML = info.vertexIndices
+            .map((vi) => {
+              const p = vi * 3;
+              const coords = `${this.coordinateLabel(mesh.positions[p])}, ${this.coordinateLabel(mesh.positions[p + 1])}, ${this.coordinateLabel(mesh.positions[p + 2])}`;
+              return `<div class="vertex-line"><b>v${vi + 1}</b><span>${escapeHtml(coords)}</span></div>`;
+            })
+            .join('');
+        }
+      }
+    } else {
+      details.hidden = true;
+      details.open = false;
+      this.lastDetailsKey = '';
+    }
+  }
+
+  private formatTriple(v: readonly number[], digits: number): string {
+    return `(${v.map((x) => formatCoordinate(x, digits)).join(', ')})`;
+  }
+
+  private formatNormalTriple(v: readonly number[]): string {
+    return `(${v.map((x) => formatNormal(x)).join(', ')})`;
+  }
+
+  private updateStatusCoords(): void {
+    const info = this.currentPick();
+    const el = $('status-coords');
+    if (info) {
+      el.textContent =
+        `${shortKind(info)}  X ${this.coordinateLabel(info.point[0])}  Y ${this.coordinateLabel(info.point[1])}  Z ${this.coordinateLabel(info.point[2])}`;
+    } else if (this.state.models.some((m) => m.visible) && this.state.pointerInside) {
+      el.textContent = this.bvhPending ? '拾取索引构建中… 稍候移动光标即可读取坐标' : '未命中 — 将光标移到网格面、顶点、线段或点上';
+    } else {
+      el.textContent = '未拾取 — 将光标移入视口';
+    }
+  }
+
+  private renderModelInfo(): void {
+    const model = this.state.models.find((m) => m.id === this.state.activeId) ?? null;
+    const digits = this.state.digits;
+    if (!model) {
+      for (const [id, value] of [
+        ['stat-v', '—'], ['stat-tri', '—'], ['stat-face', '—'], ['stat-lines', '—'], ['stat-points', '—'], ['stat-mat', '—'],
+        ['bbox-min', '—'], ['bbox-max', '—'], ['bbox-size', '—'], ['stat-load', '载入 —'], ['stat-size', '—'],
+      ] as [string, string][]) {
+        $(id).textContent = value;
+      }
+      $('model-name-small').textContent = '未选择';
+      $('model-name-small').title = '';
+      document.querySelectorAll<HTMLButtonElement>('#model-swatches .swatch').forEach((b) => {
+        b.disabled = true;
+        b.classList.remove('active');
+      });
+      return;
+    }
+    const mesh = model.mesh;
+    const stats = mesh.stats;
+    $('model-name-small').textContent = model.name;
+    $('model-name-small').title = model.path;
+    $('stat-v').textContent = formatCount(stats.vertices);
+    $('stat-tri').textContent = formatCount(stats.triangles);
+    $('stat-face').textContent = formatCount(stats.faces);
+    $('stat-lines').textContent = formatCount(stats.lineSegments);
+    $('stat-points').textContent = formatCount(stats.points);
+    $('stat-mat').textContent = formatCount(stats.materials.length);
+    $('bbox-min').textContent = this.formatTriple(mesh.bounds.min, digits);
+    $('bbox-max').textContent = this.formatTriple(mesh.bounds.max, digits);
+    const size: number[] = [];
+    for (let k = 0; k < 3; k++) {
+      const d = safeDifference(mesh.bounds.max[k], mesh.bounds.min[k]);
+      size.push(Number.isFinite(d) ? d : Infinity);
+    }
+    $('bbox-size').textContent = `(${size.map((v) => (Number.isFinite(v) ? formatCoordinate(v, digits) : '超出 Float64 范围')).join(', ')})`;
+    $('stat-load').textContent = `载入 ${formatDuration(model.loadMs)} · 解析 ${formatDuration(stats.parseMs)}`;
+    $('stat-load').title = stats.warnings > 0 ? `解析完成，共记录 ${stats.warnings} 条容错警告` : '端到端载入耗时（含文件读取、解析、GPU 上传与首次绘制）';
+    $('stat-size').textContent = formatBytes(model.sizeBytes);
+    document.querySelectorAll<HTMLButtonElement>('#model-swatches .swatch').forEach((b) => {
+      b.disabled = false;
+      b.classList.toggle('active', normalizeHex(b.dataset.color) === normalizeHex(model.color));
+    });
+  }
+
+  private syncBackgroundControls(): void {
+    const bg = this.state.backgroundColor;
+    $('bg-dot').style.background = bg;
+    $('bg-custom-chip').style.background = bg;
+    $('bg-current-hex').textContent = bg.toUpperCase();
+    $<HTMLInputElement>('bg-custom-input').value = bg;
+    $('viewport-wrap').classList.toggle('light-bg', relativeLuminance(bg) > 0.55);
+    for (const containerId of ['bg-swatches', 'bg-popover-swatches']) {
+      document.querySelectorAll<HTMLButtonElement>(`#${containerId} .swatch`).forEach((b) => {
+        b.classList.toggle('active', normalizeHex(b.dataset.color) === bg);
+      });
+    }
+  }
+
+  private syncDisplayControls(): void {
+    const s = this.state;
+    document.querySelectorAll<HTMLButtonElement>('.tool-mode').forEach((b) => {
+      const active = b.dataset.style === s.style;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-pressed', String(active));
+    });
+    $('display-summary').textContent = STYLE_LABELS[s.style] + (s.wireOverlay && s.style !== 'wireframe' ? ' + 线框' : '');
+    $('btn-overlay').classList.toggle('active', s.wireOverlay);
+    $('btn-grid').classList.toggle('active', s.showGrid);
+    $('btn-backlight').classList.toggle('active', s.backlight);
+    $('sw-overlay').setAttribute('aria-checked', String(s.wireOverlay));
+    $('sw-backlight').setAttribute('aria-checked', String(s.backlight));
+    $('lighting-hint').textContent = s.backlight
+      ? '按面法向着色，法向相反的面片自动获得背面补光，不会压成黑色。'
+      : '按面法向着色；背面补光已关闭，反向面片将明显变暗。';
+    $<HTMLButtonElement>('btn-fit').disabled = !s.models.some((m) => m.visible);
+    $<HTMLButtonElement>('btn-reset-view').disabled = !s.models.some((m) => m.visible);
+  }
+
+  private syncPickControls(): void {
+    $('pick-mode-meta').textContent = PICK_LABELS[this.state.pickMode];
+    document.querySelectorAll<HTMLButtonElement>('#pick-modes button').forEach((b) => {
+      const active = b.dataset.pick === this.state.pickMode;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-pressed', String(active));
+    });
+    $('btn-set-digits').textContent = `${this.state.digits} 位小数`;
+  }
+
+  private syncWelcomeState(): void {
+    const hasModels = this.state.models.length > 0;
+    const hasVisible = this.state.models.some((m) => m.visible);
+    $('welcome').hidden = hasModels || Boolean(this.state.loading);
+    $('all-hidden').hidden = !(hasModels && !hasVisible);
+    $('tree-shell').hidden = !hasModels;
+    $('tree-empty').hidden = hasModels;
+    $('tree-count').textContent = String(this.state.models.length);
+    $<HTMLButtonElement>('btn-fit').disabled = !hasVisible;
+    $<HTMLButtonElement>('btn-reset-view').disabled = !hasVisible;
+  }
+
+  private syncLoadingUi(): void {
+    const loading = this.state.loading;
+    const card = $('loading-card');
+    if (!loading) {
+      card.hidden = true;
+      return;
+    }
+    card.hidden = false;
+    $('loading-name').textContent = loading.name;
+    const pct = Math.max(0, Math.min(100, Math.round(loading.progress * 100)));
+    $('loading-pct').textContent = `${pct}%`;
+    $('loading-status').textContent = loading.status;
+    $('loading-elapsed').textContent = `${formatDuration(performance.now() - loading.startedAt)}${loading.size ? ` · ${formatBytes(loading.size)}` : ''}`;
+    $<HTMLElement>('loading-fill').style.width = `${pct}%`;
+  }
+
+  private syncOpenAvailability(): void {
+    const busy = Boolean(this.state.loading);
+    const btn = $<HTMLButtonElement>('btn-open');
+    btn.disabled = busy;
+    $('btn-open-label').textContent = busy ? '正在载入…' : '打开 OBJ';
+    $('btn-open-icon').innerHTML = icon(busy ? 'spinner' : 'open', 16);
+    const spin = $('btn-open-icon').firstElementChild as SVGElement | null;
+    if (busy && spin) spin.style.animation = 'spin .9s linear infinite';
+    for (const id of ['btn-welcome-open', 'btn-add-sidebar', 'tree-empty']) {
+      const el = document.getElementById(id) as HTMLButtonElement | null;
+      if (el) el.disabled = busy;
+    }
+  }
+
+  private syncAllUi(): void {
+    this.syncDisplayControls();
+    this.syncPickControls();
+    this.syncBackgroundControls();
+    this.syncWelcomeState();
+    this.syncLoadingUi();
+    this.syncOpenAvailability();
+    this.renderTree();
+    this.renderRecent();
+    this.renderModelInfo();
+    this.renderPickPanel();
+    this.updateStatusCoords();
+    this.updateSceneHeader();
+    this.updateSceneStatus();
+    this.updateBvhStatus();
+    this.updateMarkers();
+  }
+
+  private updateSceneHeader(): void {
+    const active = this.state.models.find((m) => m.id === this.state.activeId) ?? null;
+    $('title-doc').textContent = active ? active.name : '空白工作区';
+    document.title = active ? `${active.name} — MeshView Studio` : 'MeshView Studio';
+    $('vp-crumb').textContent = active ? `场景 / 未命名工程 / ${active.name}` : '场景 / 空白工作区';
+    const total = this.state.models.reduce((sum, m) => sum + m.mesh.stats.triangles, 0);
+    $('left-summary').textContent = this.state.models.length ? `${this.state.models.length} 模型 · ${formatCount(total)} 三角面` : '尚无模型';
+  }
+
+  private updateSceneStatus(): void {
+    const dot = $('status-dot');
+    const text = $('status-scene');
+    const loading = this.state.loading;
+    if (loading) {
+      dot.className = 'status-dot busy';
+      text.textContent = `正在载入 ${loading.name} · ${Math.round(loading.progress * 100)}%`;
+      return;
+    }
+    const totalTris = this.state.models.reduce((n, m) => n + m.mesh.stats.triangles, 0);
+    if (this.state.models.length === 0) {
+      dot.className = 'status-dot ok';
+      text.textContent = '就绪 · 等待打开网格';
+      return;
+    }
+    const hidden = this.state.models.filter((m) => !m.visible).length;
+    dot.className = 'status-dot ok';
+    text.textContent =
+      `${this.state.models.length} 个模型 · ${formatCount(totalTris)} 三角面` + (hidden ? ` · ${hidden} 个已隐藏` : '');
+  }
+
+  private updateBvhStatus(): void {
+    const dot = $('status-bvh-dot');
+    const text = $('status-bvh');
+    const building = this.bvhBuilding.size;
+    const anyFaces = this.state.models.some((m) => m.mesh.stats.triangles > 0);
+    dot.className = `status-dot ${building > 0 ? 'busy' : anyFaces ? 'ok' : 'idle'}`;
+    text.innerHTML = '';
+    text.append(dot, document.createTextNode(building > 0 ? `拾取索引 构建中 · ${building}` : anyFaces ? '拾取索引 就绪' : '拾取索引 空闲'));
+  }
+
+  private refreshSceneUi(): void {
+    this.syncDisplayControls();
+    this.syncPickControls();
+    this.syncWelcomeState();
+    this.syncOpenAvailability();
+    this.renderTree();
+    this.renderModelInfo();
+    this.renderPickPanel();
+    this.updateSceneHeader();
+    this.updateSceneStatus();
+    this.updateBvhStatus();
+    this.updateStatusCoords();
+    this.updateMarkers();
+    this.scheduleRender();
+  }
+
+  // ───────────────────────────── Tree / recent lists ─────────────────────────────
+
+  private renderTree(): void {
+    const tree = $('file-tree');
+    if (this.state.models.length === 0) {
+      tree.innerHTML = '';
+      $('tree-count').textContent = '0';
+      return;
+    }
+    tree.innerHTML = this.state.models
+      .map((model) => {
+        const expanded = this.expanded.has(model.id);
+        const active = model.id === this.state.activeId;
+        const st = model.mesh.stats;
+        const sub = meshSummary(st);
+        const glyph = st.triangles > 0 ? 'cube' : st.lineSegments > 0 ? 'wire' : 'spark';
+        return (
+          `<div class="tree-model${active ? ' active' : ''}${expanded ? ' expanded' : ''}${model.visible ? '' : ' hidden'}" data-model-id="${escapeAttr(model.id)}">` +
+          `<div class="tree-row model-row" data-action="select" title="单击选择 · 双击聚焦此模型">` +
+          `<button class="tree-chevron" type="button" data-action="toggle-expand" aria-label="${expanded ? '折叠' : '展开'}模型详情" aria-expanded="${expanded}">${icon('chevronRight', 13)}</button>` +
+          `<span class="model-glyph">${icon(glyph, 15)}</span>` +
+          `<span class="model-label"><span class="model-title">${escapeHtml(model.name)}</span><span class="model-sub">OBJ · ${sub}</span></span>` +
+          `<button class="mini-icon eye" type="button" data-action="toggle-visible" aria-label="${model.visible ? '隐藏模型' : '显示模型'}" title="${model.visible ? '隐藏模型' : '显示模型'}">${icon(model.visible ? 'eye' : 'eyeOff', 15)}</button>` +
+          `<button class="mini-icon remove" type="button" data-action="remove" aria-label="移除模型" title="移除模型">${icon('close', 14)}</button>` +
+          `</div>${expanded ? this.renderTreeChildren(model) : ''}</div>`
+        );
+      })
+      .join('');
+  }
+
+  private renderTreeChildren(model: SceneModel): string {
+    const mesh = model.mesh;
+    const st = mesh.stats;
+    const rows: string[] = [];
+    if (st.faces > 0) {
+      rows.push(
+        `<div class="tree-sub-row">${icon('flat', 13)}<span>多边形 · ${formatCountCompact(st.faces)} 面</span><span class="tree-sub-count">${formatCountCompact(st.triangles)} 三角</span></div>`,
+      );
+    }
+    if (st.lineSegments > 0) {
+      rows.push(
+        `<div class="tree-sub-row">${icon('wire', 13)}<span>独立线段</span><span class="tree-sub-count">${formatCountCompact(st.lineSegments)} 段</span></div>`,
+      );
+    }
+    if (st.points > 0) {
+      rows.push(
+        `<div class="tree-sub-row">${icon('spark', 13)}<span>${st.inferredPoints ? '顶点云（自动）' : '独立点元'}</span><span class="tree-sub-count">${formatCountCompact(st.points)} 点</span></div>`,
+      );
+    }
+    const namedObjects = st.objects.filter((o) => o.faces + o.lines + o.points > 0);
+    if (namedObjects.length > 0 && (namedObjects.length > 1 || namedObjects[0].name !== '默认对象')) {
+      const objectRows = namedObjects.slice(0, 5).map((o) => {
+        const parts: string[] = [];
+        if (o.faces > 0) parts.push(`${formatCount(o.faces)} 面`);
+        if (o.lines > 0) parts.push(`${formatCount(o.lines)} 线`);
+        if (o.points > 0) parts.push(`${formatCount(o.points)} 点`);
+        return `<div class="tree-object-row" title="${escapeAttr(o.name)}"><i class="tree-object-dot"></i><span class="tree-object-name">${escapeHtml(o.name)}</span><span class="tree-object-count">${parts.join(' · ')}</span></div>`;
+      });
+      if (namedObjects.length > 5) objectRows.push(`<div class="tree-object-row"><i class="tree-object-dot"></i><span class="tree-object-name">其余 ${namedObjects.length - 5} 个对象…</span></div>`);
+      rows.push(`<div class="tree-objects">${objectRows.join('')}</div>`);
+    }
+    if (st.materials.length > 0) {
+      const names = st.materials.slice(0, 3).join(' / ') + (st.materials.length > 3 ? ` 等 ${st.materials.length} 个` : '');
+      rows.push(`<div class="tree-sub-row">${icon('palette', 13)}<span title="${escapeAttr(st.materials.join(' / '))}">材质 · ${escapeHtml(names)}</span></div>`);
+    }
+    if (st.warnings > 0 || st.inferredPoints) {
+      const warn = st.warnings > 0 ? `容错跳过 ${st.warnings} 条无效记录` : '未发现面/线，按点云显示';
+      rows.push(`<div class="tree-sub-row">${icon(st.warnings > 0 ? 'alert' : 'info', 13)}<span>${warn}</span></div>`);
+    }
+    return `<div class="tree-kids">${rows.join('')}</div>`;
+  }
+
+  private renderRecent(): void {
+    const list = $('recent-list');
+    const clear = $('btn-clear-recent');
+    clear.hidden = this.state.recent.length === 0;
+    if (!this.bridge) {
+      list.innerHTML = '<div class="recent-empty">浏览器预览不保留本地路径；桌面应用会在这里保存最近打开的 OBJ，便于一键重新载入。</div>';
+      return;
+    }
+    if (this.state.recent.length === 0) {
+      list.innerHTML = '<div class="recent-empty">还没有最近记录。打开过的 OBJ 文件会出现在这里。</div>';
+      return;
+    }
+    list.innerHTML = this.state.recent
+      .slice(0, 5)
+      .map((item, i) => {
+        const meta = item.size ? formatBytes(item.size) : timeAgo(item.when);
+        return (
+          `<button class="recent-item" type="button" data-recent="${i}" title="${escapeAttr(item.path)} · ${escapeAttr(timeAgo(item.when))}">` +
+          `<span class="recent-item-ico">${icon('file', 15)}</span>` +
+          `<span class="recent-item-text"><span class="recent-item-name">${escapeHtml(item.name)}</span><span class="recent-item-path">${escapeHtml(item.path)}</span></span>` +
+          `<span class="recent-item-meta">${escapeHtml(meta)}</span></button>`
+        );
+      })
+      .join('');
+  }
+
+  private addRecent(opts: { name: string; path: string; size: number; sample?: boolean }): void {
+    if (opts.sample || !opts.path || opts.path.startsWith('sample://') || !this.bridge) return;
+    if (!/^[a-zA-Z]:[\\/]|^\//.test(opts.path)) return;
+    const filtered = this.state.recent.filter((r) => r.path !== opts.path);
+    filtered.unshift({ path: opts.path, name: opts.name, size: opts.size, when: Date.now() });
+    this.state.recent = filtered.slice(0, 8);
+    this.saveRecent();
+    this.renderRecent();
+  }
+
+  private toggleExpanded(id: string): void {
+    if (this.expanded.has(id)) this.expanded.delete(id);
+    else this.expanded.add(id);
+    this.renderTree();
+  }
+
+  // ───────────────────────────── Actions & state mutations ─────────────────────────────
+
+  private setStyle(style: RenderStyle): void {
+    if (!STYLE_LABELS[style]) return;
+    this.state.style = style;
+    this.savePrefs();
+    this.syncDisplayControls();
+    this.scheduleRender();
+  }
+
+  private toggleDisplay(key: 'wireOverlay' | 'showGrid' | 'backlight'): void {
+    this.state[key] = !this.state[key];
+    this.savePrefs();
+    this.syncDisplayControls();
+    this.scheduleRender();
+  }
+
+  private setBackground(hex: string): void {
+    const normalized = hex6(hex, this.state.backgroundColor);
+    if (normalized === this.state.backgroundColor) {
+      this.syncBackgroundControls();
+      return;
+    }
+    this.state.backgroundColor = normalized;
+    this.savePrefs();
+    this.syncBackgroundControls();
+    this.scheduleRender();
+  }
+
+  private setPickMode(mode: PickMode): void {
+    if (!PICK_LABELS[mode] || this.state.pickMode === mode) return;
+    this.state.pickMode = mode;
+    this.savePrefs();
+    this.syncPickControls();
+    if (!this.state.locked) {
+      this.state.hover = null;
+      this.updateMarkers();
+      this.renderPickPanel();
+      this.updateStatusCoords();
+    }
+    this.cancelPendingHover();
+    if (this.state.pointerInside) this.queueHoverPick();
+  }
+
+  private setDigits(digits: number): void {
+    if (!DIGIT_STEPS.includes(digits)) return;
+    this.state.digits = digits;
+    this.savePrefs();
+    this.syncPickControls();
+    this.renderPickPanel();
+    this.renderModelInfo();
+    this.updateStatusCoords();
+    this.updateBvhStatus();
+  }
+
+  private cycleDigits(): void {
+    const idx = DIGIT_STEPS.indexOf(this.state.digits);
+    this.setDigits(DIGIT_STEPS[(idx + 1) % DIGIT_STEPS.length]);
+  }
+
+  private setLeftOpen(open: boolean): void {
+    this.state.leftOpen = open;
+    this.savePrefs();
+    this.applyPanelState();
+    this.handleResize();
+  }
+
+  private setRightOpen(open: boolean): void {
+    this.state.rightOpen = open;
+    this.savePrefs();
+    this.applyPanelState();
+    this.handleResize();
+  }
+
+  private selectModel(id: string): void {
+    if (!this.state.models.some((m) => m.id === id)) return;
+    this.setActiveModel(id);
+    this.scheduleRender();
+  }
+
+  private setActiveModel(id: string): void {
+    if (this.state.activeId === id) return;
+    this.state.activeId = id;
+    this.renderTree();
+    this.renderModelInfo();
+    this.updateSceneHeader();
+    this.updateMarkers();
+  }
+
+  private setActiveModelColor(hex: string): void {
+    const model = this.state.models.find((m) => m.id === this.state.activeId);
+    if (!model || !/^#[0-9a-fA-F]{6}$/.test(hex)) return;
+    model.color = hex.toLowerCase();
+    this.renderModelInfo();
+    this.scheduleRender();
+  }
+
+  private toggleModelVisibility(id: string): void {
+    const model = this.state.models.find((m) => m.id === id);
+    if (!model) return;
+    model.visible = !model.visible;
+    if (!model.visible) {
+      if (this.state.locked?.modelId === id) this.state.locked = null;
+      if (this.state.hover?.modelId === id) this.state.hover = null;
+    }
+    this.picker.invalidate();
+    this.refreshSceneUi();
+    if (this.state.pointerInside) this.queueHoverPick();
+  }
+
+  private showAllModels(): void {
+    for (const m of this.state.models) m.visible = true;
+    this.picker.invalidate();
+    this.refreshSceneUi();
+    if (this.state.pointerInside) this.queueHoverPick();
+  }
+
+  private removeModel(id: string): void {
+    const idx = this.state.models.findIndex((m) => m.id === id);
+    if (idx < 0) return;
+    const [removed] = this.state.models.splice(idx, 1);
+    this.expanded.delete(id);
+    this.picker.removeModel(id);
+    this.renderer?.disposeModel(id);
+    const bvhWorker = this.bvhWorkers.get(id);
+    if (bvhWorker) {
+      bvhWorker.terminate();
+      this.bvhWorkers.delete(id);
+    }
+    this.bvhBuilding.delete(id);
+    this.bvhNodes.delete(id);
+    if (this.state.locked?.modelId === id) this.state.locked = null;
+    if (this.state.hover?.modelId === id) this.state.hover = null;
+    if (this.state.activeId === id) {
+      const next = this.state.models.find((m) => m.visible) ?? this.state.models[0] ?? null;
+      this.state.activeId = next?.id ?? null;
+      if (next) this.expanded.add(next.id);
+    }
+    this.afterSceneRemoval();
+    this.showToast(`已移除模型 · ${removed.name}`, 'info');
+  }
+
+  private closeActive(): void {
+    if (this.state.activeId) this.removeModel(this.state.activeId);
+  }
+
+  private clearScene(): void {
+    if (this.state.models.length === 0) return;
+    for (const m of [...this.state.models]) this.removeModel(m.id);
+    this.showToast('已移除全部模型', 'info');
+  }
+
+  private afterSceneRemoval(): void {
+    const b = this.visibleBounds();
+    if (b) {
+      this.camera.fit(b.center, b.radius, this.viewportAspect());
+    } else {
+      this.camera.resetView([0, 0, 0], 1, this.viewportAspect());
+      this.state.locked = null;
+      this.state.hover = null;
+      this.state.pointerInside = false;
+    }
+    this.camera.updateClip();
+    this.picker.invalidate();
+    this.refreshSceneUi();
+    this.lastDetailsKey = '';
+  }
+
+  // ───────────────────────────── Camera actions ─────────────────────────────
+
+  private viewportAspect(): number {
+    if (this.renderer && this.renderer.viewportHeight > 0) return this.renderer.viewportWidth / this.renderer.viewportHeight;
+    const rect = $('viewport-wrap').getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 ? rect.width / rect.height : 16 / 9;
+  }
+
+  private visibleBounds(): { center: [number, number, number]; radius: number } | null {
+    const visible = this.state.models.filter((m) => m.visible);
+    if (visible.length === 0) return null;
+    const min: [number, number, number] = [Infinity, Infinity, Infinity];
+    const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+    for (const m of visible) {
+      for (let k = 0; k < 3; k++) {
+        if (m.mesh.bounds.min[k] < min[k]) min[k] = m.mesh.bounds.min[k];
+        if (m.mesh.bounds.max[k] > max[k]) max[k] = m.mesh.bounds.max[k];
+      }
+    }
+    const center: [number, number, number] = [min[0] / 2 + max[0] / 2, min[1] / 2 + max[1] / 2, min[2] / 2 + max[2] / 2];
+    let radius = Math.hypot(halfExtent(min[0], max[0]), halfExtent(min[1], max[1]), halfExtent(min[2], max[2]));
+    if (!Number.isFinite(radius) || radius === 0) radius = Math.max(...visible.map((m) => m.mesh.radius), 0.5);
+    return { center, radius };
+  }
+
+  private fitScene(): void {
+    const b = this.visibleBounds();
+    if (!b) return;
+    this.camera.fit(b.center, b.radius, this.viewportAspect());
+    this.afterCameraAction();
+  }
+
+  private resetView(): void {
+    const b = this.visibleBounds();
+    if (!b) return;
+    this.camera.resetView(b.center, b.radius, this.viewportAspect());
+    this.afterCameraAction();
+  }
+
+  private fitModel(id: string): void {
+    const model = this.state.models.find((m) => m.id === id);
+    if (!model) return;
+    if (!model.visible) {
+      model.visible = true;
+      this.refreshSceneUi();
+    }
+    this.camera.fit(model.mesh.center, model.mesh.radius, this.viewportAspect());
+    this.afterCameraAction();
+  }
+
+  private fitActive(): void {
+    if (this.state.activeId) this.fitModel(this.state.activeId);
+  }
+
+  private setViewPreset(preset: ViewPreset): void {
+    const b = this.visibleBounds();
+    if (!b) return;
+    this.camera.setPreset(preset);
+    this.camera.fit(b.center, b.radius, this.viewportAspect());
+    this.afterCameraAction();
+  }
+
+  private afterCameraAction(): void {
+    this.camera.updateClip();
+    this.picker.invalidate();
+    this.cancelPendingHover();
+    this.state.hover = null;
+    this.updateMarkers();
+    if (!this.state.locked) {
+      this.renderPickPanel();
+      this.updateStatusCoords();
+    }
+    this.scheduleRender();
+    if (this.state.pointerInside) this.queueHoverPick();
+  }
+
+  // ───────────────────────────── Rendering ─────────────────────────────
+
+  private renderSettings(): RenderSettings {
+    const s = this.state;
+    let selection: SelectionOverlay | null = null;
+    if (s.locked) {
+      if (s.locked.kind === 'face') selection = { modelId: s.locked.modelId, kind: 'face', faceIndex: s.locked.faceIndex };
+      else if (s.locked.kind === 'line') selection = { modelId: s.locked.modelId, kind: 'line', segmentIndex: s.locked.segmentIndex };
+    }
+    return {
+      style: s.style,
+      wireOverlay: s.wireOverlay,
+      showGrid: s.showGrid,
+      backlight: s.backlight,
+      backgroundColor: s.backgroundColor,
+      pointSize: s.pointSize,
+      selection,
+    };
+  }
+
+  private scheduleRender(): void {
+    if (this.renderRaf) return;
+    this.renderRaf = requestAnimationFrame(() => {
+      this.renderRaf = 0;
+      this.renderNow();
+    });
+  }
+
+  private renderNow(): void {
+    if (!this.renderer) return;
+    try {
+      const stats = this.renderer.render(this.state.models, this.camera, this.renderSettings());
+      this.lastStats = stats;
+      this.updatePerfUi(stats);
+      this.updateMarkers();
+      renderAxisGizmo($<SVGSVGElement>('axis-gizmo'), this.camera);
+    } catch (err) {
+      console.error(err);
+      this.showToast(`渲染失败：${this.errorMessage(err)}`, 'error', undefined, 6000);
+    }
+  }
+
+  private updatePerfUi(stats: RenderStats): void {
+    const drawMs = stats.renderMs;
+    $('status-perf').textContent = `${drawMs < 10 ? drawMs.toFixed(2) : drawMs.toFixed(1)} ms · ${stats.drawCalls} 次绘制`;
+    const chip = $('vp-stats-chip');
+    if (this.state.models.some((m) => m.visible)) {
+      chip.hidden = false;
+      chip.textContent = `${formatCount(stats.triangles)} 三角面 · ${stats.drawCalls} 次绘制 · ${drawMs.toFixed(1)} ms`;
+    } else {
+      chip.hidden = true;
+    }
+  }
+
+  private handleResize(): void {
+    if (!this.renderer) return;
+    const wrap = $('viewport-wrap');
+    const rect = wrap.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) return;
+    const beforeW = this.renderer.viewportWidth;
+    const beforeH = this.renderer.viewportHeight;
+    const changed = this.renderer.resize(rect.width, rect.height, window.devicePixelRatio || 1);
+    this.camera.setAspect(rect.width / rect.height);
+    this.camera.updateClip();
+    if (changed && (Math.abs(beforeW - this.renderer.viewportWidth) > 0.5 || Math.abs(beforeH - this.renderer.viewportHeight) > 0.5)) {
+      this.picker.invalidate();
+      this.state.hover = null;
+      this.updateMarkers();
+      if (!this.state.locked) this.renderPickPanel();
+      this.updateStatusCoords();
+    }
+    this.scheduleRender();
+    if (this.state.pointerInside) this.scheduleHoverAfterCamera();
+  }
+
+  // ───────────────────────────── File loading ─────────────────────────────
+
+  private async openFileDialog(): Promise<void> {
+    if (this.state.loading) {
+      this.showToast('正在载入模型，请等待完成或取消当前任务。', 'info');
+      return;
+    }
+    if (this.bridge) {
+      try {
+        const entries = await this.bridge.openObjDialog();
+        await this.loadPathEntries(entries);
+      } catch (err) {
+        this.showToast(`无法打开文件选择器：${this.errorMessage(err)}`, 'error');
+      }
+    } else {
+      $<HTMLInputElement>('file-input').click();
+    }
+  }
+
+  private async loadPathEntries(entries: Array<{ path: string; name: string; size: number; data: Uint8Array | ArrayBuffer; error?: string }>): Promise<void> {
+    for (const entry of entries) {
+      if (this.state.loading) break;
+      if (entry.error) {
+        this.showToast(`无法打开 ${entry.name}：${entry.error}`, 'error');
+        continue;
+      }
+      const buffer = bufferToTransferable(entry.data);
+      await this.loadBuffer({ name: entry.name, path: entry.path, size: entry.size || buffer.byteLength, buffer });
+    }
+  }
+
+  private async loadBrowserFiles(files: File[]): Promise<void> {
+    if (files.length === 0) return;
+    const objFiles: File[] = [];
+    for (const f of files) {
+      if (/\.obj$/i.test(f.name)) objFiles.push(f);
+      else this.showToast(`已忽略 ${f.name}：当前版本仅支持 Wavefront OBJ（.obj）`, 'warn');
+    }
+    for (const file of objFiles) {
+      if (this.state.loading) break;
+      try {
+        const buffer = await file.arrayBuffer();
+        const path = this.bridge?.getPathForFile(file) || file.name;
+        await this.loadBuffer({ name: file.name, path, size: file.size, buffer });
+      } catch (err) {
+        this.showToast(`读取 ${file.name} 失败：${this.errorMessage(err)}`, 'error');
+      }
+    }
+  }
+
+  private async openPath(path: string): Promise<void> {
+    if (!this.bridge) return;
+    if (this.state.loading) {
+      this.showToast('正在载入模型，请稍候。', 'info');
+      return;
+    }
+    try {
+      const entry = await this.bridge.readObjPath(path);
+      if (entry.error) {
+        this.showToast(`无法打开 ${entry.name}：${entry.error}`, 'error');
+        return;
+      }
+      const buffer = bufferToTransferable(entry.data);
+      await this.loadBuffer({ name: entry.name, path: entry.path, size: entry.size || buffer.byteLength, buffer });
+    } catch (err) {
+      this.showToast(`无法打开文件：${this.errorMessage(err)}`, 'error');
+    }
+  }
+
+  private async openRecent(index: number): Promise<void> {
+    const item = this.state.recent[index];
+    if (!item) return;
+    if (!this.bridge) {
+      this.showToast('浏览器预览无法按本地路径重新打开，请使用“打开 OBJ”。', 'info');
+      return;
+    }
+    await this.openPath(item.path);
+  }
+
+  private async loadSample(): Promise<void> {
+    if (this.state.loading) {
+      this.showToast('正在载入模型，请稍候。', 'info');
+      return;
+    }
+    try {
+      const url = new URL(SAMPLE_URL, document.baseURI).href;
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const buffer = await response.arrayBuffer();
+      await this.loadBuffer({
+        name: 'torus-knot.obj',
+        path: 'sample://torus-knot.obj',
+        size: buffer.byteLength,
+        buffer,
+        sample: true,
+      });
+    } catch (err) {
+      this.showToast(`示例模型载入失败：${this.errorMessage(err)}`, 'error');
+    }
+  }
+
+  private cancelLoading(): void {
+    const job = this.currentJob;
+    if (!job) return;
+    job.abort();
+    this.showToast('已取消载入', 'info');
+  }
+
+  private loadBuffer(opts: LoadBufferOptions): Promise<boolean> {
+    if (this.state.loading) {
+      this.showToast('正在载入其它模型，请等待完成或取消当前任务。', 'info');
+      return Promise.resolve(false);
+    }
+    return new Promise<boolean>((resolve) => {
+      const requestId = ++this.requestSeq;
+      const started = performance.now();
+      const size = opts.size || opts.buffer.byteLength;
+      let worker: Worker;
+      try {
+        worker = new Worker(new URL('./workers/obj.worker.ts', import.meta.url), { type: 'module' });
+      } catch (err) {
+        this.showToast(`无法启动解析线程：${this.errorMessage(err)}`, 'error');
+        resolve(false);
+        return;
+      }
+      let settled = false;
+      this.state.loading = {
+        requestId,
+        name: opts.name,
+        size,
+        progress: 0.02,
+        status: '读取文件 · 准备在后台解析',
+        startedAt: started,
+        elapsed: 0,
+      };
+      const cleanup = (): void => {
+        worker.terminate();
+        if (this.currentJob?.requestId === requestId) this.currentJob = null;
+        if (this.state.loading?.requestId === requestId) this.state.loading = null;
+        this.syncLoadingUi();
+        this.syncWelcomeState();
+        this.syncOpenAvailability();
+        this.updateSceneStatus();
+      };
+      const settle = (ok: boolean): void => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(ok);
+      };
+      this.currentJob = {
+        requestId,
+        worker,
+        abort: () => {
+          if (settled) return;
+          settle(false);
+        },
+      };
+      this.syncLoadingUi();
+      this.syncWelcomeState();
+      this.syncOpenAvailability();
+      this.updateSceneStatus();
+
+      worker.onmessage = (event: MessageEvent) => {
+        const msg = event.data as
+          | { type: 'progress'; requestId: number; progress: number; elapsed: number }
+          | { type: 'done'; requestId: number; mesh: MeshBuffers; elapsed: number }
+          | { type: 'error'; requestId: number; message: string };
+        if (!msg || msg.requestId !== requestId || settled) return;
+        if (msg.type === 'progress') {
+          const loading = this.state.loading;
+          if (!loading || loading.requestId !== requestId) return;
+          loading.progress = 0.04 + msg.progress * 0.83;
+          loading.elapsed = performance.now() - started;
+          loading.status = '解析顶点、法向、面片与拓扑…';
+          this.syncLoadingUi();
+          this.updateSceneStatus();
+          return;
+        }
+        if (msg.type === 'error') {
+          this.showToast(`无法解析 ${opts.name}：${msg.message}`, 'error', undefined, 6500);
+          settle(false);
+          return;
+        }
+
+        // done
+        const mesh = msg.mesh;
+        if (!mesh || mesh.stats.vertices === 0 || (mesh.stats.faces === 0 && mesh.stats.lineSegments === 0 && mesh.stats.points === 0)) {
+          this.showToast(`${opts.name} 中没有可显示的几何体（空文件或无有效 v / f / l / p 记录）。`, 'warn', undefined, 5000);
+          settle(false);
+          return;
+        }
+        const loading = this.state.loading;
+        if (loading && loading.requestId === requestId) {
+          loading.progress = 0.96;
+          loading.status = '建立 GPU 缓冲区并绘制首帧…';
+          this.syncLoadingUi();
+        }
+        try {
+          const hadVisible = this.state.models.some((m) => m.visible);
+          const id = `mdl-${++this.modelSeq}`;
+          const model: SceneModel = {
+            id,
+            name: opts.name,
+            path: opts.path,
+            sizeBytes: size,
+            color: MODEL_COLORS[this.state.models.length % MODEL_COLORS.length].hex,
+            visible: true,
+            mesh,
+            loadedAt: Date.now(),
+            loadMs: 0,
+          };
+          this.state.models.push(model);
+          this.state.activeId = id;
+          this.state.hover = null;
+          this.expanded.add(id);
+          this.picker.registerModel(model);
+          if (mesh.stats.triangles > 0) this.startBvhBuild(model);
+          const bounds = this.visibleBounds();
+          if (bounds) {
+            if (!hadVisible) this.camera.resetView(bounds.center, bounds.radius, this.viewportAspect());
+            else this.camera.fit(bounds.center, bounds.radius, this.viewportAspect());
+          }
+          this.camera.updateClip();
+          this.picker.invalidate();
+          this.lastDetailsKey = '';
+          // Upload + first frame happen before we declare the load complete. This makes the
+          // reported load time honest and avoids a hidden hitch after the progress card closes.
+          this.renderNow();
+          const totalMs = performance.now() - started;
+          model.loadMs = totalMs;
+          this.addRecent({ name: opts.name, path: opts.path, size, sample: opts.sample });
+          settle(true);
+          this.refreshSceneUi();
+          if (this.state.pointerInside) this.queueHoverPick();
+          const warn = mesh.stats.warnings > 0 ? ` · ${mesh.stats.warnings} 条容错警告` : '';
+          this.showToast(
+            `${opts.name} 已载入 · ${meshSummary(mesh.stats)} · ${formatDuration(totalMs)}${warn}`,
+            'success',
+            undefined,
+            4300,
+          );
+        } catch (err) {
+          console.error(err);
+          this.showToast(`载入 ${opts.name} 后建立视图失败：${this.errorMessage(err)}`, 'error', undefined, 6500);
+          settle(false);
+        }
+      };
+      worker.onerror = (event) => {
+        if (settled) return;
+        this.showToast(`解析 ${opts.name} 时后台线程异常：${event.message || '未知错误'}`, 'error', undefined, 6500);
+        settle(false);
+      };
+      try {
+        worker.postMessage({ type: 'parse', requestId, buffer: opts.buffer }, [opts.buffer]);
+      } catch (err) {
+        this.showToast(`无法投递解析任务：${this.errorMessage(err)}`, 'error');
+        settle(false);
+      }
+    });
+  }
+
+  private startBvhBuild(model: SceneModel): void {
+    if (model.mesh.stats.triangles === 0) return;
+    const mesh = model.mesh;
+    const requestId = ++this.bvhRequestSeq;
+    this.bvhBuilding.add(model.id);
+    this.picker.markBuilding(model.id);
+    this.updateBvhStatus();
+    let worker: Worker;
+    try {
+      worker = new Worker(new URL('./workers/bvh.worker.ts', import.meta.url), { type: 'module' });
+    } catch (err) {
+      this.picker.setBvhError(model.id, this.errorMessage(err));
+      this.bvhBuilding.delete(model.id);
+      this.updateBvhStatus();
+      return;
+    }
+    this.bvhWorkers.set(model.id, worker);
+    worker.onmessage = (event: MessageEvent) => {
+      const msg = event.data as
+        | { type: 'done'; requestId: number; data: Parameters<ScenePicker['setBVH']>[1]; elapsed: number }
+        | { type: 'error'; requestId: number; message: string };
+      if (!msg || (msg.type !== 'done' && msg.type !== 'error')) return;
+      if (this.bvhWorkers.get(model.id) !== worker) return;
+      this.bvhWorkers.delete(model.id);
+      this.bvhBuilding.delete(model.id);
+      worker.terminate();
+      const alive = this.state.models.some((m) => m.id === model.id);
+      if (alive) {
+        if (msg.type === 'done') {
+          this.picker.setBVH(model.id, msg.data, mesh);
+          this.bvhNodes.set(model.id, msg.data.left.length);
+        } else {
+          this.picker.setBvhError(model.id, msg.message);
+          console.warn('BVH build failed', msg.message);
+        }
+      }
+      this.updateBvhStatus();
+      if (this.state.pointerInside && !this.drag) {
+        if (!this.state.locked) this.renderPickPanel();
+        this.updateStatusCoords();
+        this.queueHoverPick();
+      }
+    };
+    worker.onerror = (event) => {
+      if (this.bvhWorkers.get(model.id) !== worker) return;
+      this.bvhWorkers.delete(model.id);
+      this.bvhBuilding.delete(model.id);
+      worker.terminate();
+      if (this.state.models.some((m) => m.id === model.id)) this.picker.setBvhError(model.id, event.message || 'worker error');
+      this.updateBvhStatus();
+    };
+    try {
+      const positions = mesh.positions.slice();
+      const triangleIndices = mesh.triangleIndices.slice();
+      worker.postMessage(
+        { type: 'build', requestId, positions, triangleIndices },
+        [positions.buffer, triangleIndices.buffer],
+      );
+    } catch (err) {
+      this.bvhWorkers.delete(model.id);
+      this.bvhBuilding.delete(model.id);
+      worker.terminate();
+      this.picker.setBvhError(model.id, this.errorMessage(err));
+      this.updateBvhStatus();
+    }
+  }
+
+  // ───────────────────────────── Keyboard & actions ─────────────────────────────
+
+  private isTypingTarget(target: EventTarget | null): boolean {
+    const el = target as HTMLElement | null;
+    if (!el) return false;
+    const tag = el.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+  }
+
+  private onKeyDown(e: KeyboardEvent): void {
+    if (this.isTypingTarget(e.target)) return;
+    const modalOpen = !$('modal-backdrop').hidden;
+    if (modalOpen) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        this.closeModal();
+      }
+      return;
+    }
+    if (this.menus?.isOpen) return; // MenuController handles Escape in capture phase.
+    const ctrl = e.ctrlKey || e.metaKey;
+    const key = e.key.toLowerCase();
+    if (ctrl && key === 'o') {
+      e.preventDefault();
+      void this.openFileDialog();
+      return;
+    }
+    if (ctrl && e.shiftKey && key === 's') {
+      e.preventDefault();
+      void this.saveScreenshot();
+      return;
+    }
+    if (ctrl && key === 'c') {
+      if (this.currentPick()) {
+        e.preventDefault();
+        void this.copyCoords();
+      }
+      return;
+    }
+    if (ctrl || e.altKey) return;
+    if (e.key === 'Escape') {
+      if (this.state.locked) {
+        e.preventDefault();
+        this.unlockSelection();
+      }
+      return;
+    }
+    if (e.key === 'F1') {
+      e.preventDefault();
+      this.showShortcuts();
+      return;
+    }
+    if (e.key === '1') this.setStyle('flat');
+    else if (e.key === '2') this.setStyle('wireframe');
+    else if (e.key === '3') this.setStyle('smooth');
+    else if (key === 'f') this.fitScene();
+    else if (key === 'r') this.resetView();
+    else if (key === 'w') this.toggleDisplay('wireOverlay');
+    else if (key === 'g') this.toggleDisplay('showGrid');
+    else if (key === 'b') this.toggleDisplay('backlight');
+    else if (e.key === '+' || e.key === '=') {
+      this.camera.zoomBy(0.8, 0, 0, false);
+      this.afterCameraAction();
+    } else if (e.key === '-' || e.key === '_') {
+      this.camera.zoomBy(1.25, 0, 0, false);
+      this.afterCameraAction();
+    }
+  }
+
+  private async runAction(action: string): Promise<void> {
+    if (action === 'open') return this.openFileDialog();
+    if (action === 'loadSample') return this.loadSample();
+    if (action === 'screenshot') return this.saveScreenshot();
+    if (action === 'closeActive') return this.closeActive();
+    if (action === 'clearScene') return this.clearScene();
+    if (action === 'quit') {
+      window.close();
+      return;
+    }
+    if (action === 'copyCoords') return this.copyCoords();
+    if (action === 'copyDetail') return this.copyDetail();
+    if (action === 'unlock') return this.unlockSelection();
+    if (action === 'fit') return this.fitScene();
+    if (action === 'fitActive') return this.fitActive();
+    if (action === 'resetView') return this.resetView();
+    if (action === 'toggleOverlay') return this.toggleDisplay('wireOverlay');
+    if (action === 'toggleGrid') return this.toggleDisplay('showGrid');
+    if (action === 'toggleBacklight') return this.toggleDisplay('backlight');
+    if (action === 'toggleLeft') return this.setLeftOpen(!this.state.leftOpen);
+    if (action === 'toggleRight') return this.setRightOpen(!this.state.rightOpen);
+    if (action.startsWith('style:')) {
+      this.setStyle(action.slice(6) as RenderStyle);
+      return;
+    }
+    if (action.startsWith('view:')) {
+      this.setViewPreset(action.slice(5) as ViewPreset);
+      return;
+    }
+    if (action.startsWith('pick:')) {
+      this.setPickMode(action.slice(5) as PickMode);
+      return;
+    }
+    if (action.startsWith('digits:')) {
+      this.setDigits(Number(action.slice(7)));
+      return;
+    }
+    if (action === 'showShortcuts') return this.showShortcuts();
+    if (action === 'showAbout') return this.showAbout();
+    if (action === 'showRenderInfo') return this.showRenderInfo();
+    if (action === 'showPrecisionInfo') return this.showPrecisionInfo();
+  }
+
+  private errorMessage(err: unknown): string {
+    return err instanceof Error ? err.message : String(err);
+  }
+
+  // ───────────────────────────── Clipboard ─────────────────────────────
+
+  private async copyText(text: string, okMessage: string): Promise<void> {
+    try {
+      if (this.bridge) {
+        await this.bridge.writeClipboard(text);
+      } else if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        throw new Error('当前环境不支持剪贴板 API');
+      }
+      this.showToast(okMessage, 'success');
+    } catch (err) {
+      this.showToast(`复制失败：${this.errorMessage(err)}`, 'error');
+    }
+  }
+
+  private async copyCoords(): Promise<void> {
+    const info = this.currentPick();
+    if (!info) {
+      this.showToast('当前没有可复制的拾取信息。', 'info');
+      return;
+    }
+    const d = this.state.digits;
+    const text = `X: ${fixedCoordinate(info.point[0], d)}\nY: ${fixedCoordinate(info.point[1], d)}\nZ: ${fixedCoordinate(info.point[2], d)}`;
+    await this.copyText(text, '已复制拾取点坐标');
+  }
+
+  private detailLines(info: PickedInfo): string[] {
+    const model = this.state.models.find((m) => m.id === info.modelId);
+    const d = this.state.digits;
+    const lines: string[] = [];
+    lines.push('MeshView Studio · 拾取详情');
+    lines.push(`模型: ${model?.name ?? info.modelId}`);
+    lines.push(`类型: ${kindLabel(info)} ${indexLabel(info)}`);
+    if (info.kind === 'face') {
+      lines.push(`OBJ 面索引(1基): ${info.faceIndex + 1}`);
+      lines.push(`三角片索引(0基): ${info.triangleIndex}`);
+      lines.push(`多边形边数: ${info.polygonSize}`);
+      lines.push(`面上点坐标: ${info.point.map((v) => fixedCoordinate(v, d)).join(', ')}`);
+      lines.push(`面质心坐标: ${info.faceCentroid.map((v) => fixedCoordinate(v, d)).join(', ')}`);
+      lines.push(`面法向: ${info.faceNormal.map((v) => formatNormal(v).replace(/−/g, '-')).join(', ')}`);
+      lines.push(`面积: ${formatSignedCompact(info.area, 8).replace(/−/g, '-')}`);
+      lines.push(`重心坐标: ${info.barycentric.map((v) => v.toFixed(6)).join(', ')}`);
+      lines.push('面顶点:');
+      const mesh = model?.mesh;
+      if (mesh) {
+        for (const vi of info.vertexIndices) {
+          const p = vi * 3;
+          lines.push(`  v${vi + 1}: ${[mesh.positions[p], mesh.positions[p + 1], mesh.positions[p + 2]].map((v) => fixedCoordinate(v, d)).join(', ')}`);
+        }
+      }
+    } else if (info.kind === 'vertex') {
+      lines.push(`OBJ 顶点索引(1基): ${info.vertexIndex + 1}`);
+      lines.push(`类型: ${info.standalonePoint ? '独立点元 (OBJ p)' : '网格顶点 (OBJ v)'}`);
+      lines.push(`坐标: ${info.point.map((v) => fixedCoordinate(v, d)).join(', ')}`);
+    } else {
+      lines.push(`OBJ 线段索引(1基): ${info.segmentIndex + 1}`);
+      lines.push(`端点(1基): v${info.endpoints[0] + 1} ↔ v${info.endpoints[1] + 1}`);
+      lines.push(`线上点坐标: ${info.point.map((v) => fixedCoordinate(v, d)).join(', ')}`);
+      lines.push(`长度: ${formatSignedCompact(info.length, 8).replace(/−/g, '-')}`);
+    }
+    return lines;
+  }
+
+  private async copyDetail(): Promise<void> {
+    const info = this.currentPick();
+    if (!info) {
+      this.showToast('当前没有可复制的拾取详情。', 'info');
+      return;
+    }
+    await this.copyText(this.detailLines(info).join('\n'), '已复制完整拾取详情（含面顶点坐标）');
+  }
+
+  // ───────────────────────────── Screenshot ─────────────────────────────
+
+  private async saveScreenshot(): Promise<void> {
+    if (!this.renderer || !this.state.models.some((m) => m.visible)) {
+      this.showToast('视口中还没有可导出的模型。', 'info');
+      return;
+    }
+    try {
+      this.renderNow();
+      const canvas = $<HTMLCanvasElement>('viewport');
+      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+      if (!blob) throw new Error('无法生成 PNG 数据');
+      const active = this.state.models.find((m) => m.id === this.state.activeId);
+      const base = safeFileName((active?.name ?? 'meshview').replace(/\.obj$/i, ''));
+      const fileName = `${base}-snapshot.png`;
+      if (this.bridge) {
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        const result = await this.bridge.savePng(bytes, fileName);
+        if (result.saved) {
+          this.showToast(`视图快照已保存${result.path ? ` · ${result.path}` : ''}`, 'success', undefined, 4800);
+        } else if (result.error) {
+          this.showToast(`保存快照失败：${result.error}`, 'error');
+        }
+      } else {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+        this.showToast(`已导出 ${fileName}`, 'success');
+      }
+    } catch (err) {
+      this.showToast(`导出视图快照失败：${this.errorMessage(err)}`, 'error');
+    }
+  }
+
+  // ───────────────────────────── Modals ─────────────────────────────
+
+  private openModal(html: string): void {
+    $('modal-body').innerHTML = html;
+    $('modal-backdrop').hidden = false;
+    ($('modal-close') as HTMLButtonElement).focus({ preventScroll: true });
+  }
+
+  private closeModal(): void {
+    if ($('modal-backdrop').hidden) return;
+    $('modal-backdrop').hidden = true;
+    $('modal-body').innerHTML = '';
+    $<HTMLCanvasElement>('viewport').focus({ preventScroll: true });
+  }
+
+  private async appMeta(): Promise<{ version: string; electron: string; chrome: string; node: string; platform: string }> {
+    if (this.bridge) {
+      try {
+        return await this.bridge.getAppInfo();
+      } catch {
+        /* ignore */
+      }
+    }
+    return { version: '0.1.0', electron: '—', chrome: '—', node: '—', platform: 'web' };
+  }
+
+  private async showAbout(): Promise<void> {
+    const meta = await this.appMeta();
+    const info = this.renderer?.getRendererInfo();
+    this.openModal(
+      `<div class="modal-eyebrow">ABOUT MESHVIEW STUDIO</div>` +
+        `<div class="modal-brand">` +
+        `<span class="model-glyph" style="width:42px;height:42px;border-radius:10px;color:#8cddd6">${icon('cube', 25)}</span>` +
+        `<div><div class="modal-brand-name">MESHVIEW <em>STUDIO</em></div><div class="modal-brand-version">版本 ${escapeHtml(meta.version)} · ${this.bridge ? 'Windows 桌面版' : '浏览器预览'} · Electron ${escapeHtml(meta.electron)}</div></div>` +
+        `</div>` +
+        `<h2 id="modal-title">高精度三维网格查看工作台</h2>` +
+        `<p class="modal-lead">面向三角网格与点线几何的本地查看、检查与诊断工具。界面与操作参考 MeshLab，并以现代 GPU 渲染架构重新实现高精度坐标与超大模型的流畅浏览。</p>` +
+        `<div class="modal-grid">` +
+        `<div class="modal-tile"><b>OBJ 完整几何</b><span>多边形（含凹 n 边形）、三角网格、线段、点元、对象 / 组、材质与顶点色；支持负索引与反斜杠续行。</span></div>` +
+        `<div class="modal-tile"><b>三种显示样式</b><span>面法向渲染、三角线框、平均顶点法向光滑。支持叠加线框与法向相反面片的双面补光。</span></div>` +
+        `<div class="modal-tile"><b>精确拾取</b><span>悬停读取、单击锁定；显示 10 位小数坐标、面质心、法向、面积、重心坐标与所有顶点坐标。</span></div>` +
+        `<div class="modal-tile"><b>超大规模与极端尺度</b><span>Float64 原始坐标、局部原点 + double-single GPU 顶点、场景归一化与自适应裁剪面。</span></div>` +
+        `</div>` +
+        `<div class="modal-note">WebGL 2 渲染器：${escapeHtml(info?.renderer ?? '不可用')}<br>编辑、处理菜单已预留命令与界面入口，当前版本仅提供只读查看能力。</div>`,
+    );
+  }
+
+  private showShortcuts(): void {
+    const row = (keys: string[], label: string): string =>
+      `<div class="shortcut-row"><span>${escapeHtml(label)}</span><span class="keys">${keys.map((k) => `<kbd>${escapeHtml(k)}</kbd>`).join('')}</span></div>`;
+    this.openModal(
+      `<div class="modal-eyebrow">KEYBOARD REFERENCE</div><h2 id="modal-title">快捷键一览</h2>` +
+        `<p class="modal-lead">这些快捷键与 MeshLab 的常用手势保持一致，并针对高精度连续查看做了补充。</p>` +
+        `<div class="shortcut-grid">` +
+        row(['Ctrl', 'O'], '打开 OBJ 文件') +
+        row(['Ctrl', 'Shift', 'S'], '导出当前视图 PNG') +
+        row(['F'], '适应窗口（全部可见模型）') +
+        row(['R'], '重置为等轴测视角') +
+        row(['1'], '渲染样式（面片法向）') +
+        row(['2'], '线框样式（三角网格）') +
+        row(['3'], '光滑样式（顶点法向）') +
+        row(['W'], '显示 / 隐藏叠加线框') +
+        row(['G'], '显示 / 隐藏参考网格') +
+        row(['B'], '开启 / 关闭背面补光') +
+        row(['Esc'], '解除拾取锁定 / 关闭菜单') +
+        row(['Ctrl', 'C'], '复制当前拾取点坐标') +
+        row(['+ / −'], '以视图中心缩放') +
+        row(['Shift', '滚轮'], '快速深度缩放，直达 1e−8 薄层') +
+        `<div class="shortcut-row"><span>左键拖动 / 单击</span><span class="keys"><kbd>旋转</kbd><kbd>锁定</kbd></span></div>` +
+        `<div class="shortcut-row"><span>右键或中键拖动</span><span class="keys"><kbd>平移视图</kbd></span></div>` +
+        `</div>` +
+        `<div class="modal-note"><b>操作提示：</b>滚轮以光标所在位置为锚点缩放；使用 Shift + 滚轮可将缩放倍率提升约 13 倍 / 刻度。将光标悬停在网格上即可实时读取坐标，单击后可在检查器内复制 JSON 风格的完整几何信息文本。</div>`,
+    );
+  }
+
+  private showRenderInfo(): void {
+    const info = this.renderer?.getRendererInfo();
+    const stats = this.lastStats;
+    const active = this.state.models.find((m) => m.id === this.state.activeId);
+    const nodes = active ? this.bvhNodes.get(active.id) ?? 0 : 0;
+    const kv: [string, string][] = [
+      ['渲染器', info?.renderer ?? '不可用'],
+      ['WebGL 版本', info?.version ?? '—'],
+      ['最大纹理尺寸', info ? String(info.maxTextureSize) : '—'],
+      ['视口 / 像素', stats ? `${stats.width} × ${stats.height} CSS px · ${stats.pixelWidth} × ${stats.pixelHeight} 帧缓冲` : '—'],
+      ['设备像素比', String(window.devicePixelRatio || 1)],
+      ['最近一次绘制', stats ? `${stats.drawCalls} 次绘制 · ${formatCount(stats.triangles)} 三角面 · ${stats.lines.toFixed(0)} 线段 · ${stats.points} 点` : '—'],
+      ['CPU 提交耗时', stats ? `${stats.renderMs.toFixed(2)} ms（不含 GPU 合成）` : '—'],
+      ['场景归一化单位', this.renderer ? formatSignedCompact(this.renderer.sceneUnit, 6) : '—'],
+      ['BVH 节点数（当前模型）', nodes ? formatCount(nodes) : active && active.mesh.stats.triangles > 0 ? '构建中 / 不可用' : '—'],
+      ['WebGL 上下文', this.renderer ? 'WebGL 2 · 双面光照 · MSAA 抗锯齿' : '不可用'],
+      ['桌面运行时', this.bridge ? `Electron ${(navigator.userAgent.match(/Electron\/([\d.]+)/) ?? [])[1] ?? '—'}` : '浏览器预览'],
+    ];
+    this.openModal(
+      `<div class="modal-eyebrow">RENDER DIAGNOSTICS</div><h2 id="modal-title">渲染与性能信息</h2>` +
+        `<p class="modal-lead">这些信息对诊断 GPU 驱动、百万面片帧成本与拾取索引状态很有帮助。</p>` +
+        `<dl class="modal-kv">${kv.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join('')}</dl>` +
+        `<div class="modal-note">持续性能建议使用桌面版；浏览器预览会受页面合成器与省电策略影响。视口采用事件驱动渲染，静止时不占用 GPU 帧率。</div>`,
+    );
+  }
+
+  private showPrecisionInfo(): void {
+    this.openModal(
+      `<div class="modal-eyebrow">PRECISION ARCHITECTURE</div><h2 id="modal-title">数据精度架构说明</h2>` +
+        `<p class="modal-lead">为什么 MeshView 能同时处理超大坐标、极小坐标与几乎重叠的薄片？下面是坐标从文件到屏幕的完整路径。</p>` +
+        `<div class="modal-grid">` +
+        `<div class="modal-tile"><b>① Float64 原始存储</b><span>OBJ 的所有顶点坐标在解析线程中以 IEEE-754 double 保存，不在导入阶段降为 float32；拾取与坐标显示始终读取原始 double。</span></div>` +
+        `<div class="modal-tile"><b>② 局部原点 + double-single</b><span>每个模型以包围盒中心为锚点，GPU 顶点保存 (高 float32, 低 float32) 两部分，等效约 48 位相对精度；相机平移也以同样方式拆分。</span></div>` +
+        `<div class="modal-tile"><b>③ 场景归一化</b><span>按可见场景半径归一化所有坐标后再计算视图矩阵，因此 1e+30 与 1e−30 尺度的模型都不会使 float32 溢出或下溢。</span></div>` +
+        `<div class="modal-tile"><b>④ 聚焦式裁剪面</b><span>近 / 远裁剪面随相机距离收紧，缩放倍率越高，深度缓冲在焦点附近的有效精度越高；配合双精度 CPU 射线求交，拾取坐标不受深度量化影响。</span></div>` +
+        `</div>` +
+        `<div class="modal-note"><b>关于 1e−8 薄片：</b>当两个薄片的间距远小于像素覆盖时，它们在任意光栅显示器上本就会落到同一像素；随着向光标位置缩放，视图深度范围与薄片间距等比例收紧，两者的遮挡关系会保持正确而不会发生 Z-fighting。建议使用 <kbd>Shift</kbd> + 滚轮快速缩放到目标区域，并用“顶点 / 面”拾取核对两个面片的精确坐标。默认 10 位小数显示足以分辨 1e−8 的间隙；可在“工具”菜单切换至 12 位，或复制完整精度坐标。</div>`,
+    );
+  }
+
+  // ───────────────────────────── Toasts ─────────────────────────────
+
+  private showToast(message: string, kind: 'info' | 'success' | 'warn' | 'error' = 'info', action?: { label: string; onClick: () => void }, duration = 3600): void {
+    const stack = $('toast-stack');
+    while (stack.children.length >= 4) stack.firstElementChild?.remove();
+    const el = document.createElement('div');
+    el.className = `toast ${kind}`;
+    const ico = kind === 'success' ? 'check' : kind === 'error' ? 'alert' : kind === 'warn' ? 'alert' : 'info';
+    el.innerHTML =
+      `<span class="toast-ico">${icon(ico, 15)}</span><span class="toast-text">${escapeHtml(message)}</span>`;
+    if (action) {
+      const btn = document.createElement('button');
+      btn.className = 'toast-action';
+      btn.type = 'button';
+      btn.textContent = action.label;
+      btn.addEventListener('click', () => {
+        action.onClick();
+        dismiss();
+      });
+      el.appendChild(btn);
+    }
+    const close = document.createElement('button');
+    close.className = 'toast-close';
+    close.type = 'button';
+    close.setAttribute('aria-label', '关闭通知');
+    close.innerHTML = icon('close', 12);
+    el.appendChild(close);
+    let closed = false;
+    let timer = 0;
+    const dismiss = (): void => {
+      if (closed) return;
+      closed = true;
+      window.clearTimeout(timer);
+      el.classList.add('leaving');
+      window.setTimeout(() => el.remove(), 190);
+    };
+    close.addEventListener('click', dismiss);
+    stack.appendChild(el);
+    timer = window.setTimeout(dismiss, duration);
+  }
+}
+
+// ───────────────────────────── Boot ─────────────────────────────
+
+const app = new MeshViewApp();
+void app.start().catch((err) => {
+  console.error(err);
+  const body = document.getElementById('modal-body');
+  const backdrop = document.getElementById('modal-backdrop');
+  if (body && backdrop) {
+    body.innerHTML =
+      `<div class="modal-eyebrow">STARTUP ERROR</div><h2 id="modal-title">MeshView Studio 启动失败</h2>` +
+      `<p class="modal-lead">${escapeHtml(err instanceof Error ? err.stack || err.message : String(err))}</p>`;
+    backdrop.hidden = false;
+  }
+});

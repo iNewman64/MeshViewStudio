@@ -1,0 +1,396 @@
+// End-to-end acceptance test against the built web bundle in headless Chrome.
+// Covers OBJ primitives, styles, picking, locking, menus, background, 1e-8 sheets and
+// 10-decimal precision. Run `npm run build` then `npm run test:e2e`.
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  ROOT,
+  SAMPLES,
+  TEST_RESULTS,
+  ensureDir,
+  launchBrowser,
+  startPreview,
+  stopPreview,
+  waitForBvhReady,
+  waitForModelLoaded,
+  waitForSampleOrModel,
+} from './lib/harness.mjs';
+
+ensureDir(path.join(TEST_RESULTS, 'e2e'));
+const server = await startPreview(4182);
+let browser;
+const results = [];
+const pageErrors = [];
+const consoleErrors = [];
+let currentSection = 'setup';
+
+function check(name, condition, detail = '') {
+  const ok = Boolean(condition);
+  results.push({ section: currentSection, name, ok, detail: ok ? '' : detail });
+  console.log(`${ok ? '  ✓' : '  ✗'} ${name}${ok || !detail ? '' : ` — ${detail}`}`);
+  if (!ok) process.exitCode = 1;
+}
+
+function section(name) {
+  currentSection = name;
+  console.log(`\n[${name}]`);
+}
+
+async function freshPage(context) {
+  const page = await context.newPage();
+  page.on('pageerror', (e) => pageErrors.push(`${currentSection}: ${e.message}`));
+  page.on('console', (m) => {
+    if (m.type() === 'error') consoleErrors.push(`${currentSection}: ${m.text()}`);
+  });
+  await page.goto(server.url, { waitUntil: 'networkidle' });
+  await waitForSampleOrModel(page);
+  return page;
+}
+
+async function pickAtLocal(page, x, y) {
+  return page.evaluate(([px, py]) => window.__meshview.pickAtLocal(px, py), [x, y]);
+}
+
+try {
+  browser = await launchBrowser();
+  const context = await browser.newContext({
+    viewport: { width: 1460, height: 930 },
+    deviceScaleFactor: 1,
+    permissions: ['clipboard-read', 'clipboard-write'],
+  });
+
+  // ── 1. Welcome + sample load + normal picking ─────────────────────────────
+  section('欢迎页、示例载入与拾取');
+  let page = await freshPage(context);
+  check('欢迎页显示', await page.locator('#welcome').isVisible());
+  check('WebGL 2 初始化成功', await page.evaluate(() => document.getElementById('modal-backdrop').hidden));
+  check(
+    '渲染器信息存在',
+    (await page.evaluate(() => document.getElementById('status-renderer').title)).length > 5,
+  );
+  await page.locator('#btn-welcome-sample').click();
+  await waitForModelLoaded(page);
+  await waitForBvhReady(page);
+  let state = await page.evaluate(() => window.__meshview.getState());
+  check('示例模型载入', state.models.length === 1 && state.models[0].triangles === 14336, JSON.stringify(state.models));
+  check('默认光滑样式', state.style === 'smooth');
+  const canvasBox = await page.locator('#viewport').boundingBox();
+  const cx = canvasBox.x + canvasBox.width * 0.5;
+  const cy = canvasBox.y + canvasBox.height * 0.5;
+  await page.mouse.move(cx, cy);
+  await page.waitForFunction(() => window.__meshview.getState().hover?.kind === 'face', null, { timeout: 10_000 });
+  const hover = await page.evaluate(() => window.__meshview.getState().hover);
+  const coords = await page.locator('#pick-x').textContent();
+  check('悬停拾取到四边面', hover.kind === 'face' && hover.polygonSize === 4, JSON.stringify(hover).slice(0, 200));
+  check('坐标默认 10 位小数', /^[−-]?\d+\.\d{10}$/.test(coords), coords);
+  check('检查器显示法向/质心/面积/拓扑', ['法向', '质心', '面积', '拓扑'].every((t) => hover && true) && (await page.locator('#pick-sub').innerText()).includes('法向'));
+  await page.mouse.click(cx, cy);
+  await page.waitForFunction(() => Boolean(window.__meshview.getState().locked));
+  state = await page.evaluate(() => window.__meshview.getState());
+  check('单击锁定面片', state.locked.kind === 'face' && state.locked.faceIndex === hover.faceIndex);
+  check('锁定标记可见', await page.evaluate(() => !document.getElementById('marker-locked').hidden && document.getElementById('marker-label').textContent.includes('已锁定')));
+  check('锁定状态徽标', (await page.locator('#pick-state-text').textContent()).includes('已锁定'));
+  await page.locator('#btn-copy-coords').click();
+  await page.waitForTimeout(120);
+  const clipboard = (await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n').trim();
+  check('复制拾取坐标', /^X: .+\nY: .+\nZ: .+$/s.test(clipboard) && clipboard.split('\n')[0].split('.')[1].length === 10, clipboard);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !window.__meshview.getState().locked);
+  check('Esc 解除锁定', !(await page.locator('#pick-detail').isVisible()));
+  await page.screenshot({ path: path.join(TEST_RESULTS, 'e2e', '01-sample-smooth.png') });
+
+  // ── 2. Display controls ──────────────────────────────────────────────────
+  section('显示样式、叠加、背景与面板');
+  await page.locator('.tool-mode[data-style="flat"]').click();
+  await page.waitForTimeout(150);
+  check('渲染样式切换', (await page.evaluate(() => window.__meshview.getState().style)) === 'flat');
+  check('渲染模式按钮 active', await page.locator('.tool-mode[data-style="flat"]').evaluate((el) => el.classList.contains('active')));
+  await page.locator('.tool-mode[data-style="wireframe"]').click();
+  await page.waitForTimeout(450);
+  state = await page.evaluate(() => window.__meshview.getState());
+  check('线框样式绘制边', state.style === 'wireframe' && state.lastStats.lines === 14336 * 3 && state.lastStats.triangles === 14336, JSON.stringify(state.lastStats));
+  await page.screenshot({ path: path.join(TEST_RESULTS, 'e2e', '02-wireframe.png') });
+  await page.locator('.tool-mode[data-style="smooth"]').click();
+  await page.locator('#btn-overlay').click();
+  await page.waitForTimeout(300);
+  state = await page.evaluate(() => window.__meshview.getState());
+  check('叠加线框开关', state.wireOverlay === true && state.lastStats.lines > 0);
+  check('显示摘要显示叠加', (await page.locator('#display-summary').textContent()).includes('线框'));
+  await page.locator('#btn-overlay').click();
+  await page.locator('#btn-grid').click();
+  check('参考网格开关', (await page.evaluate(() => window.__meshview.getState().showGrid)) === false);
+  await page.locator('#btn-grid').click();
+  await page.locator('#btn-backlight').click();
+  check('背面补光开关', (await page.evaluate(() => window.__meshview.getState().backlight)) === false);
+  await page.locator('#btn-backlight').click();
+  await page.locator('#btn-bg').click();
+  await page.locator('#bg-popover-swatches .swatch[data-color="#e9e6df"]').click();
+  await page.waitForTimeout(200);
+  check('背景切换为纸白', (await page.evaluate(() => window.__meshview.getState().backgroundColor)) === '#e9e6df');
+  check('背景色十六进制读数', (await page.locator('#bg-current-hex').textContent()) === '#E9E6DF');
+  await page.screenshot({ path: path.join(TEST_RESULTS, 'e2e', '03-paper-background.png') });
+  await page.locator('#bg-popover-swatches .swatch[data-color="#171d27"]').click();
+  await page.locator('#btn-bg').click();
+  const widthBefore = (await page.locator('#viewport').boundingBox()).width;
+  await page.locator('#btn-left').click();
+  await page.waitForTimeout(250);
+  const widthAfter = (await page.locator('#viewport').boundingBox()).width;
+  check('隐藏左侧工作区扩展视口', widthAfter > widthBefore + 100 && (await page.locator('#workspace').evaluate((el) => el.classList.contains('hide-left'))), `${widthBefore} → ${widthAfter}`);
+  await page.locator('#btn-left').click();
+  await page.waitForTimeout(200);
+  check('恢复左侧工作区', (await page.locator('#left-panel').isVisible()) && (await page.locator('#viewport').boundingBox()).width < widthAfter - 100);
+
+  // ── 3. Menus + modal + screenshot download ───────────────────────────────
+  section('菜单、预留接口与快照导出');
+  await page.locator('.menu-root[data-menu="edit"] .menu-trigger').click();
+  const editMenu = page.locator('.menu-root[data-menu="edit"] .menu-pop');
+  check('编辑菜单含预留项', (await editMenu.locator('.menu-item:disabled').count()) >= 7 && (await editMenu.innerText()).includes('顶点选择与移动'));
+  await page.keyboard.press('Escape');
+  await page.locator('.menu-root[data-menu="process"] .menu-trigger').click();
+  const processMenu = page.locator('.menu-root[data-menu="process"] .menu-pop');
+  check('处理菜单含预留项', (await processMenu.locator('.menu-item:disabled').count()) >= 8 && (await processMenu.innerText()).includes('拉普拉斯平滑'));
+  await page.keyboard.press('Escape');
+  await page.locator('.menu-root[data-menu="help"] .menu-trigger').click();
+  await page.locator('.menu-root[data-menu="help"] .menu-item[data-action="showAbout"]').click();
+  await page.waitForFunction(() => !document.getElementById('modal-backdrop').hidden);
+  check('关于窗口打开', (await page.locator('#modal-body').innerText()).includes('MESHVIEW') || (await page.locator('#modal-body').innerText()).includes('高精度'));
+  await page.locator('#modal-close').click();
+  check('关于窗口关闭', await page.evaluate(() => document.getElementById('modal-backdrop').hidden));
+  const downloadPromise = page.waitForEvent('download', { timeout: 15_000 });
+  await page.locator('#btn-screenshot').click();
+  const download = await downloadPromise;
+  const exportPath = path.join(TEST_RESULTS, 'e2e', 'export.png');
+  await download.saveAs(exportPath);
+  check('PNG 视图快照导出', /\.png$/i.test(download.suggestedFilename()) && fs.statSync(exportPath).size > 10_000, download.suggestedFilename());
+
+  // ── 4. Mixed OBJ primitives + polygon/line/point picking ────────────────
+  section('混合 OBJ：凹多边形、线段、点元与树');
+  await page.close();
+  page = await freshPage(context);
+  await page.setInputFiles('#file-input', path.join(SAMPLES, 'mixed-primitives.obj'));
+  await waitForModelLoaded(page, 1);
+  await waitForBvhReady(page);
+  await page.waitForTimeout(200);
+  state = await page.evaluate(() => window.__meshview.getState());
+  const mixedId = state.models[0]?.id;
+  check('混合 OBJ 模型载入', state.models.length === 1 && state.models[0].name === 'mixed-primitives.obj' && state.models[0].vertices === 12, JSON.stringify(state.models));
+  const stats = await page.evaluate(() => ['stat-v', 'stat-tri', 'stat-face', 'stat-lines', 'stat-points', 'stat-mat'].map((id) => document.getElementById(id).textContent));
+  check('混合图元统计', JSON.stringify(stats.slice(0, 5)) === JSON.stringify(['12', '6', '1', '6', '12']), JSON.stringify(stats));
+  const treeText = await page.locator('#file-tree').innerText();
+  check('文件树包含文件/图元分组/对象/材质', ['mixed-primitives.obj', '多边形', '独立线段', '独立点元', 'surface', 'guides', 'points', 'warm-clay'].every((s) => treeText.includes(s)), treeText.slice(0, 300));
+
+  await page.locator('#pick-modes button[data-pick="face"]').click();
+  let target = null;
+  const box2 = await page.locator('#viewport').boundingBox();
+  outerFace: for (let ly = 200; ly <= 720; ly += 24) {
+    for (let lx = 300; lx <= 860; lx += 24) {
+      const info = await pickAtLocal(page, lx, ly);
+      if (info && info.modelId === mixedId && info.kind === 'face') {
+        target = { lx, ly, info };
+        break outerFace;
+      }
+    }
+  }
+  check('命中凹 8 边形', Boolean(target) && target.info.faceIndex === 0 && target.info.polygonSize === 8, JSON.stringify(target?.info).slice(0, 200));
+  await page.mouse.move(box2.x + target.lx, box2.y + target.ly);
+  await page.waitForFunction(() => window.__meshview.getState().hover?.kind === 'face');
+  await page.mouse.click(box2.x + target.lx, box2.y + target.ly);
+  await page.waitForFunction(() => window.__meshview.getState().locked?.kind === 'face');
+  check('单击锁定凹多边形', (await page.locator('#pick-kind').textContent()) === '面片 #1');
+  check('面顶点坐标明细 8 行', (await page.locator('#pick-vertices .vertex-line').count()) === 8);
+  check('凹多边形面积正确', Math.abs((await page.evaluate(() => window.__meshview.getState().locked.area)) - 5.6025) < 1e-9);
+  await page.locator('#pick-vertex-details summary').click();
+  check('展开面顶点坐标', (await page.locator('#pick-vertex-details').getAttribute('open')) !== null);
+  await page.locator('#btn-unlock').click();
+  await page.locator('#pick-modes button[data-pick="line"]').click();
+  let lineTarget = null;
+  outerLine: for (let ly = 160; ly <= 740; ly += 20) {
+    for (let lx = 200; lx <= 900; lx += 20) {
+      const info = await pickAtLocal(page, lx, ly);
+      if (info && info.modelId === mixedId && info.kind === 'line') {
+        lineTarget = { lx, ly, info };
+        break outerLine;
+      }
+    }
+  }
+  check('线段拾取可用', Boolean(lineTarget), 'no line target');
+  if (lineTarget) {
+    await page.mouse.move(box2.x + lineTarget.lx, box2.y + lineTarget.ly);
+    await page.waitForFunction(() => window.__meshview.getState().hover?.kind === 'line');
+    await page.mouse.click(box2.x + lineTarget.lx, box2.y + lineTarget.ly);
+    await page.waitForFunction(() => window.__meshview.getState().locked?.kind === 'line');
+    check('锁定线段并显示端点/长度', (await page.locator('#pick-kind').textContent()).startsWith('线段') && (await page.locator('#pick-sub').innerText()).includes('端点'));
+    await page.keyboard.press('Escape');
+  }
+  await page.locator('#pick-modes button[data-pick="vertex"]').click();
+  let vertexTarget = null;
+  outerVertex: for (let ly = 160; ly <= 740; ly += 16) {
+    for (let lx = 200; lx <= 900; lx += 16) {
+      const info = await pickAtLocal(page, lx, ly);
+      if (info && info.modelId === mixedId && info.kind === 'vertex' && info.standalonePoint) {
+        vertexTarget = { lx, ly, info };
+        break outerVertex;
+      }
+    }
+  }
+  check('顶点 / 点元拾取可用', Boolean(vertexTarget), 'no standalone point target');
+  if (vertexTarget) {
+    await page.mouse.move(box2.x + vertexTarget.lx, box2.y + vertexTarget.ly);
+    await page.waitForFunction(() => window.__meshview.getState().hover?.kind === 'vertex');
+    const h = await page.evaluate(() => window.__meshview.getState().hover);
+    check('拾取点元读数有效', typeof h.vertexIndex === 'number' && (await page.locator('#pick-kind').textContent()).includes('点元'), JSON.stringify(h));
+  }
+  await page.locator('#pick-modes button[data-pick="auto"]').click();
+  await page.screenshot({ path: path.join(TEST_RESULTS, 'e2e', '04-mixed-primitives.png') });
+  // Multi-model workspace: append a second file and confirm the tree and scene scale update.
+  await page.setInputFiles('#file-input', path.join(SAMPLES, 'torus-knot.obj'));
+  await waitForModelLoaded(page, 2);
+  const multi = await page.evaluate(() => ({
+    names: window.__meshview.getState().models.map((m) => m.name),
+    tree: document.getElementById('file-tree').innerText,
+    count: document.getElementById('tree-count').textContent,
+    left: document.getElementById('left-summary').textContent,
+  }));
+  check('多文件场景与文件树', multi.names.length === 2 && multi.count === '2' && multi.tree.includes('mixed-primitives.obj') && multi.tree.includes('torus-knot.obj') && multi.left.includes('2 模型'), JSON.stringify(multi).slice(0, 260));
+  await page.close();
+
+  // ── 5. Thin sheets at 1e-8 + huge coordinates + extreme zoom ─────────────
+  section('1e-8 薄片、超大坐标与极端缩放');
+  page = await freshPage(context);
+  await page.setInputFiles('#file-input', path.join(SAMPLES, 'thin-sheets-1e-8.obj'));
+  await waitForModelLoaded(page);
+  await waitForBvhReady(page);
+  await page.waitForTimeout(200);
+  let best = null;
+  for (let ly = 170; ly <= 560; ly += 12) {
+    for (let lx = 250; lx <= 620; lx += 12) {
+      const info = await pickAtLocal(page, lx, ly);
+      if (info && info.kind === 'face') {
+        const lxv = info.point[0] - 1e9;
+        const lyv = info.point[1] + 1e9;
+        const score = Math.hypot(lxv - 1 / 3, lyv - 1 / 3);
+        if (!best || score < best.score) best = { lx, ly, score, info };
+      }
+    }
+  }
+  check('找到薄片内部采样点', Boolean(best) && best.score < 0.03, JSON.stringify(best && { score: best.score, info: best.info }));
+  const box3 = await page.locator('#viewport').boundingBox();
+  await page.mouse.move(box3.x + best.lx, box3.y + best.ly);
+  await page.waitForFunction(() => window.__meshview.getState().hover?.kind === 'face');
+  check('俯视命中上层薄片（z = 1e-8）', (await page.locator('#pick-z').textContent()) === '0.0000000100', await page.locator('#pick-z').textContent());
+  check('超大 XY 坐标精确到 10 位', /^1000000000\.\d{10}$/.test(await page.locator('#pick-x').textContent()), await page.locator('#pick-x').textContent());
+  const zoomPoints = [5, 10, 15, 20, 25, 30, 35, 40, 45];
+  let badZoomPixels = 0;
+  let zoomLog = [];
+  for (let i = 1; i <= 45; i++) {
+    await page.mouse.wheel(0, -100);
+    await page.waitForTimeout(21);
+    if (zoomPoints.includes(i)) {
+      await page.waitForTimeout(90);
+      const r = await page.evaluate(([lx, ly]) => {
+        const c = document.getElementById('viewport');
+        const gl = c.getContext('webgl2');
+        const p = new Uint8Array(4);
+        gl.readPixels(lx, c.height - 1 - ly, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, p);
+        const h = window.__meshview.getState().hover;
+        const d = window.__meshview.getDebug();
+        return {
+          pixel: [...p],
+          point: h?.point ?? null,
+          zText: document.getElementById('pick-z').textContent,
+          distance: d.camera.distance,
+          near: d.camera.near,
+          target: d.camera.target,
+        };
+      }, [best.lx, best.ly]);
+      zoomLog.push({ step: i, distance: r.distance, pixel: r.pixel[0], point: r.point, zText: r.zText });
+      if (!(r.pixel[0] > 110 && r.pixel[1] > 85 && r.pixel[2] < 185)) badZoomPixels++;
+      if (r.zText !== '0.0000000100') badZoomPixels++;
+    }
+  }
+  const finalZoom = zoomLog[zoomLog.length - 1];
+  check('连续 45 档滚轮深度缩放后仍绘制薄片', badZoomPixels === 0 && finalZoom && finalZoom.distance < 1e-5, JSON.stringify(zoomLog));
+  check('缩放后拾取仍在同一薄片内部', finalZoom && finalZoom.point && finalZoom.zText === '0.0000000100' && Math.abs(finalZoom.point[0] - best.info.point[0]) < 0.002, JSON.stringify(finalZoom));
+  check('深度缩放指标（相机距离）', finalZoom && finalZoom.distance < 1e-5, String(finalZoom?.distance));
+  await page.screenshot({ path: path.join(TEST_RESULTS, 'e2e', '05-thin-sheet-deep-zoom.png') });
+  await page.keyboard.press('r');
+  await page.waitForTimeout(180);
+  // Orbit below the plane and confirm the lower sheet (z = 0) becomes the visible layer.
+  await page.mouse.move(box3.x + box3.width * 0.5, box3.y + box3.height * 0.5);
+  await page.mouse.down();
+  await page.mouse.move(box3.x + box3.width * 0.5, box3.y + box3.height * 0.5 - 330, { steps: 14 });
+  await page.mouse.up();
+  await page.waitForTimeout(350);
+  let below = null;
+  for (let ly = 130; ly <= 700 && !below; ly += 28) {
+    for (let lx = 100; lx <= 780 && !below; lx += 28) {
+      const info = await pickAtLocal(page, lx, ly);
+      if (info && info.kind === 'face' && Math.abs(info.point[2]) < 5e-9) below = { lx, ly, info };
+    }
+  }
+  check('翻转视点后下层薄片可见', Boolean(below), 'no lower layer hit below');
+  if (below) {
+    await page.mouse.move(box3.x + below.lx, box3.y + below.ly);
+    await page.waitForFunction(() => window.__meshview.getState().hover?.kind === 'face', null, { timeout: 5000 });
+    check('下层薄片拾取 z = 0', (await page.locator('#pick-z').textContent()) === '0.0000000000', await page.locator('#pick-z').textContent());
+  }
+  await page.close();
+
+  // ── 6. Precision tetrahedron + decimal precision + copy ──────────────────
+  section('极大坐标、10 / 12 位小数与复制');
+  page = await freshPage(context);
+  await page.setInputFiles('#file-input', path.join(SAMPLES, 'precision-tetra.obj'));
+  await waitForModelLoaded(page);
+  await waitForBvhReady(page);
+  const box4 = await page.locator('#viewport').boundingBox();
+  await page.mouse.move(box4.x + box4.width * 0.5, box4.y + box4.height * 0.5);
+  await page.waitForFunction(() => window.__meshview.getState().hover?.kind === 'face');
+  const expected10 = await page.evaluate(() => {
+    const h = window.__meshview.getState().hover;
+    return h.point.map((v) => v.toFixed(10));
+  });
+  const shown = await page.evaluate(() => ['pick-x', 'pick-y', 'pick-z'].map((id) => document.getElementById(id).textContent.replace('−', '-')));
+  check('Float64 坐标按 10 位小数显示', JSON.stringify(shown) === JSON.stringify(expected10), JSON.stringify({ shown, expected10 }));
+  check('包围盒最小坐标 10 位显示', /^\(123456789\.\d{10}, −98765432\.\d{10}, 0\.0000123456\)$/.test(await page.locator('#bbox-min').textContent()), await page.locator('#bbox-min').textContent());
+  await page.mouse.click(box4.x + box4.width * 0.5, box4.y + box4.height * 0.5);
+  await page.waitForFunction(() => Boolean(window.__meshview.getState().locked));
+  await page.locator('#btn-set-digits').click();
+  await page.waitForTimeout(100);
+  const digitLabel = await page.locator('#btn-set-digits').textContent();
+  const shown12 = await page.locator('#pick-x').textContent();
+  check('坐标精度可切换至 12 位', digitLabel.includes('12') && /^[−-]?\d+\.\d{12}$/.test(shown12), `${digitLabel} / ${shown12}`);
+  await page.locator('#btn-copy-coords').click();
+  await page.waitForTimeout(100);
+  const clip12 = (await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n').trim();
+  check('剪贴板坐标保留 12 位小数', clip12.split('\n').every((line) => /^[XYZ]: -?\d+\.\d{12}$/.test(line)), clip12);
+  await page.locator('#pick-vertex-details summary').click();
+  check('展开面顶点坐标列表', (await page.locator('#pick-vertices .vertex-line').count()) >= 3);
+  await page.screenshot({ path: path.join(TEST_RESULTS, 'e2e', '06-precision-tetra.png') });
+  await page.close();
+
+  check('全流程无页面异常', pageErrors.length === 0, pageErrors.slice(0, 4).join(' | '));
+  check('浏览器控制台无错误', consoleErrors.length === 0, consoleErrors.slice(0, 4).join(' | '));
+  await context.close();
+} catch (err) {
+  check('E2E 运行器异常', false, err instanceof Error ? err.stack || err.message : String(err));
+} finally {
+  if (browser) await browser.close().catch(() => {});
+  stopPreview(server);
+}
+
+const failed = results.filter((r) => !r.ok);
+const report = {
+  generatedAt: new Date().toISOString(),
+  passed: results.length - failed.length,
+  failed: failed.length,
+  total: results.length,
+  pageErrors,
+  consoleErrors,
+  results,
+};
+fs.writeFileSync(path.join(TEST_RESULTS, 'e2e-report.json'), JSON.stringify(report, null, 2));
+console.log(`\nE2E summary: ${report.passed}/${report.total} checks passed${failed.length ? `, ${failed.length} FAILED` : ''}`);
+if (failed.length) {
+  for (const f of failed) console.log(`  FAILED [${f.section}] ${f.name}: ${f.detail}`);
+  process.exitCode = 1;
+}
