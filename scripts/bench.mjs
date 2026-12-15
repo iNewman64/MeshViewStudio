@@ -51,6 +51,11 @@ try {
   const bvhStart = performance.now();
   await waitForBvhReady(page, 180_000);
   const bvhWallMs = performance.now() - bvhStart;
+  // Edge adjacency is built in a second Worker for boundary picking. Wait for both
+  // background indexes before measuring frame pacing so edge construction cannot be
+  // mistaken for an interactive rendering cost.
+  await page.waitForFunction(() => window.__meshview.getState().edgeBuilding === 0, null, { timeout: 180_000 });
+  const edgeTopologyWallMs = performance.now() - bvhStart;
   await page.waitForTimeout(450);
 
   const env = await page.evaluate(() => ({
@@ -178,6 +183,7 @@ try {
     endToEndLoadMs: round(model.loadMs, 1),
     parseMs: round(model.parseMs ?? 0, 1),
     bvhWallMs: round(bvhWallMs, 1),
+    edgeTopologyWallMs: round(edgeTopologyWallMs, 1),
     smooth: {
       cpuSubmitMs: round(smoothStats.renderMs),
       drawCalls: smoothStats.drawCalls,
@@ -204,6 +210,7 @@ try {
   console.log(`Mesh           ${result.vertexCount.toLocaleString()} vertices · ${result.triangleCount.toLocaleString()} triangles · ${(result.fileBytes / 1048576).toFixed(1)} MB OBJ`);
   console.log(`Load (wall)    ${result.loadWallMs} ms · in-app end-to-end ${result.endToEndLoadMs} ms`);
   console.log(`BVH build      ${result.bvhWallMs} ms (background pick index, after first frame)`);
+  console.log(`Edge topology  ${result.edgeTopologyWallMs} ms (background edge adjacency, after first frame)`);
   console.log(`Smooth orbit   ${smoothOrbit.fps} fps avg · p95 ${smoothOrbit.p95Ms} ms · ${smoothOrbit.frames} frames`);
   console.log(`Smooth pan     ${smoothPan.fps} fps avg · p95 ${smoothPan.p95Ms} ms`);
   console.log(`Smooth zoom    ${smoothZoom.fps} fps avg · p95 ${smoothZoom.p95Ms} ms`);

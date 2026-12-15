@@ -32,18 +32,14 @@
             <path d="M25 8.6 14 14.2v11.6l11-6.4z" fill="#2d7279" />
             <path d="M14 14.2 3 8.6M14 14.2l11-5.6M14 14.2v11.6M14 2.2v12" fill="none" stroke="#d5fbf5" stroke-opacity=".65" stroke-width=".85" />
           </svg>
-          <span class="brand-name">MESHVIEW <em>STUDIO</em></span>
+          <span class="brand-name">MeshView Studio</span>
           <span class="tb-divider"></span>
           <span class="tb-project">
-            <span class="tb-project-label">工程</span>
-            <span class="tb-project-name">未命名工程</span>
-            <span class="tb-dot"></span>
-            <span class="tb-doc" id="title-doc">空白工作区</span>
+            <span class="tb-doc" id="title-doc">未命名工程</span>
           </span>
         </div>
         <div class="tb-drag" aria-hidden="true"></div>
         <div class="tb-right">
-          <span class="tb-chip" id="gpu-chip"><span class="tb-chip-dot"></span>WebGL 2</span>
           <button class="tb-icon" id="btn-about-top" type="button" title="关于 MeshView Studio" aria-label="关于 MeshView Studio"></button>
         </div>
       </header>
@@ -78,13 +74,6 @@
           <div class="menu-pop" role="menu"></div>
         </div>
         <div class="menubar-spacer"></div>
-        <div class="menubar-hint">
-          <span><kbd>F</kbd> 适应视图</span>
-          <i></i>
-          <span><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> 切换样式</span>
-          <i></i>
-          <span><kbd>Shift</kbd> + 滚轮 深度缩放</span>
-        </div>
       </nav>
 
       <div class="toolbar" id="toolbar" role="toolbar" aria-label="视图工具栏">
@@ -167,10 +156,7 @@
       <main class="workspace" id="workspace">
         <aside class="panel left-panel" id="left-panel" aria-label="工作区与文件树">
           <div class="panel-header">
-            <div>
-              <div class="eyebrow">WORKSPACE</div>
-              <h2>工作区</h2>
-            </div>
+            <h2>工作区</h2>
             <button class="icon-btn" id="btn-add-sidebar" type="button" title="打开 OBJ 文件" aria-label="打开 OBJ 文件"></button>
           </div>
           <div class="panel-scroll left-scroll">
@@ -185,9 +171,8 @@
             </div>
             <button class="tree-empty" id="tree-empty" type="button">
               <span class="tree-empty-ico" data-icon="upload"></span>
-              <span class="tree-empty-title">载入一个 OBJ 网格</span>
-              <span class="tree-empty-sub">点击选择，或将文件拖入窗口</span>
-              <span class="tree-empty-action">打开 OBJ <span data-icon="arrowRight"></span></span>
+              <span class="tree-empty-title">打开 OBJ 文件</span>
+              <span class="tree-empty-sub">或将文件拖入窗口</span>
             </button>
 
             <div class="side-section recent-section">
@@ -198,27 +183,18 @@
               <div class="recent-list" id="recent-list"></div>
             </div>
 
-            <div class="side-section tips-section">
-              <div class="section-heading"><span>操作速览</span></div>
-              <div class="tip-row"><span class="tip-keys"><kbd>左键</kbd></span><span>旋转视角</span></div>
-              <div class="tip-row"><span class="tip-keys"><kbd>右键</kbd> / <kbd>Shift</kbd>+左键</span><span>平移视图</span></div>
-              <div class="tip-row"><span class="tip-keys"><kbd>滚轮</kbd></span><span>朝光标位置缩放</span></div>
-              <div class="tip-row"><span class="tip-keys"><kbd>单击</kbd></span><span>锁定拾取的面 / 点</span></div>
-            </div>
-          </div>
-          <div class="left-footer">
-            <span>格式 <b>Wavefront OBJ</b></span>
-            <span id="left-summary">尚无模型</span>
           </div>
         </aside>
 
         <div class="splitter" id="split-left" role="separator" aria-orientation="vertical" title="拖动调整工作区宽度"></div>
 
         <section class="viewport-wrap" id="viewport-wrap" aria-label="三维视口">
-          <canvas id="viewport" tabindex="0" aria-label="三维模型视图"></canvas>
+          <div class="view-grid" id="view-grid">
+          <div class="view-pane primary active" id="pane-primary" data-pane="0">
+          <canvas id="viewport" class="viewport-canvas" tabindex="0" aria-label="三维模型视图"></canvas>
 
           <div class="vp-top-left">
-            <div class="vp-chip"><span class="live-dot"></span><span>透视视图</span><span class="vp-chip-sep"></span><span class="vp-chip-mono">35° FOV</span></div>
+            <div class="vp-chip"><span class="live-dot"></span><span class="vp-view-label" data-view-label>透视</span></div>
             <div class="vp-crumb" id="vp-crumb">场景 / 空白工作区</div>
           </div>
 
@@ -236,11 +212,7 @@
 
           <div class="vp-bottom-left">
             <div class="mouse-hints">
-              <span><kbd>左键</kbd> 旋转</span>
-              <span><kbd>右键</kbd> 平移</span>
-              <span><kbd>滚轮</kbd> 缩放至光标</span>
-              <span class="hint-extra"><kbd>单击</kbd> 锁定拾取</span>
-              <span class="hint-extra"><kbd>Shift</kbd>+滚轮 深度缩放</span>
+              <span>左键旋转</span><i></i><span>右键平移</span><i></i><span>滚轮缩放</span><i></i><span>单击锁定</span>
             </div>
           </div>
           <div class="vp-bottom-right">
@@ -254,35 +226,18 @@
           </div>
 
           <div class="welcome" id="welcome">
-            <div class="hero-visual" aria-hidden="true">
-              <span class="hero-orbit orbit-one"></span>
-              <span class="hero-orbit orbit-two"></span>
-              <div class="hero-art" id="hero-art"></div>
-              <div class="hero-tag tag-left"><i></i>Float64 几何</div>
-              <div class="hero-tag tag-right"><i></i>GPU 局部原点</div>
-              <div class="hero-tag tag-bottom">0.0000000000</div>
-            </div>
-            <div class="welcome-eyebrow"><span></span>PRECISION MESH WORKBENCH<span></span></div>
-            <h1>看见网格的每一处细节</h1>
-            <p class="welcome-desc">
-              打开 OBJ，在高精度三维工作区中旋转、缩放与拾取。<br />
-              多边形、线与点，从百万面片到 1e−8 的薄层间隙，都清晰可见。
-            </p>
+            <div class="welcome-icon" data-icon="cube" aria-hidden="true"></div>
+            <h1>打开 OBJ 网格</h1>
+            <p>多边形、线框与点云</p>
             <div class="welcome-actions">
               <button class="btn btn-primary btn-large" id="btn-welcome-open" type="button">
-                <span data-icon="open"></span>打开 OBJ 文件
+                <span data-icon="open"></span>打开 OBJ
               </button>
               <button class="btn btn-ghost btn-large" id="btn-welcome-sample" type="button">
-                <span data-icon="spark"></span>载入示例模型
+                载入示例
               </button>
             </div>
-            <div class="welcome-features">
-              <span><i class="feat-ico" data-icon="cube"></i>多边形 / 线 / 点</span>
-              <span><i class="feat-ico" data-icon="shield"></i>Float64 坐标存储</span>
-              <span><i class="feat-ico" data-icon="target"></i>法向驱动的双面明暗</span>
-              <span><i class="feat-ico" data-icon="cpu"></i>百万面片即时浏览</span>
-            </div>
-            <div class="welcome-drop"><span data-icon="upload"></span>或将 <b>.obj</b> 文件拖入窗口任意位置</div>
+            <span class="welcome-hint">或将 .obj 文件拖入窗口</span>
           </div>
 
           <div class="all-hidden" id="all-hidden" hidden>
@@ -290,6 +245,8 @@
             <strong>场景中的模型都被隐藏了</strong>
             <p>显示任意模型，或重新载入一个 OBJ 文件。</p>
             <button class="btn btn-soft" id="btn-show-all" type="button">显示全部模型</button>
+          </div>
+          </div>
           </div>
 
           <div class="loading-card" id="loading-card" hidden>
@@ -317,10 +274,7 @@
 
         <aside class="panel right-panel" id="right-panel" aria-label="检查器">
           <div class="panel-header">
-            <div>
-              <div class="eyebrow">INSPECTOR</div>
-              <h2>检查器</h2>
-            </div>
+            <h2>检查器</h2>
             <span class="status-pill" id="pick-state-pill"><i></i><span id="pick-state-text">悬停读取</span></span>
           </div>
           <div class="panel-scroll inspector-scroll">
@@ -345,7 +299,6 @@
                 <label>视口背景</label>
                 <div class="swatch-row" id="bg-swatches" role="group" aria-label="视口背景色"></div>
               </div>
-              <div class="field-hint" id="lighting-hint">按面法向着色，法向相反的面片自动获得背面补光，不会压成黑色。</div>
             </section>
 
             <section class="inspector-card pick-card">
@@ -357,11 +310,10 @@
                 <button type="button" data-pick="auto" title="曲面优先；否则拾取光标附近的线或点">智能</button>
                 <button type="button" data-pick="vertex" title="拾取网格顶点或独立点元">顶点</button>
                 <button type="button" data-pick="face" title="拾取光标下的三角面片">面</button>
-                <button type="button" data-pick="line" title="拾取 OBJ 中的独立线段">线段</button>
+                <button type="button" data-pick="line" title="拾取独立线段与网格面片边界">线段 / 边</button>
               </div>
               <div class="pick-empty" id="pick-empty">
-                <span class="pick-empty-ico" data-icon="target"></span>
-                <div><b>随时读取网格坐标</b><br />将光标移入视口悬停读取，单击即可锁定；按 <kbd>Esc</kbd> 解除。</div>
+                <div><b>拾取网格坐标</b><span>悬停读取，单击锁定，Esc 解除。</span></div>
               </div>
               <div id="pick-detail" hidden>
                 <div class="pick-head">
@@ -424,10 +376,6 @@
                 <span id="stat-size">—</span>
               </div>
             </section>
-            <div class="inspector-footnote">
-              <span data-icon="info"></span>
-              <span>OBJ 顶点与拾取坐标以 Float64 精确保存；显示时按场景归一化并拆分为高 / 低 float32 送入 GPU。</span>
-            </div>
           </div>
         </aside>
       </main>

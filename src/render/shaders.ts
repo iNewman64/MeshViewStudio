@@ -132,10 +132,15 @@ void main() {
   col += vec3(0.16, 0.25, 0.36) * rim * 0.30;
   if (!gl_FrontFacing) {
     if (uBacklight > 0.5) {
-      // Cool, readable backside fill. Reversed polygons remain lit and show their silhouette.
-      col = mix(col, max(col, base * 0.48 + ambient * 0.68), 0.55) + base * vec3(0.022, 0.040, 0.068);
+      // Backlight is deliberately only a dim, cool fill: reversed faces stay readable and
+      // keep their silhouette, but are unmistakably darker than normally lit front faces.
+      float backLuma = dot(base, vec3(0.30, 0.50, 0.20));
+      float backShade = 0.13 + 0.11 * d2 + 0.06 * hemi;
+      col = vec3(backLuma) * backShade * vec3(0.62, 0.86, 1.12);
+      col += base * vec3(0.010, 0.018, 0.030) + vec3(0.045, 0.070, 0.10) * rim * 0.32;
     } else {
-      col *= 0.70;
+      // With backlight disabled a reversed face should nearly vanish into the background.
+      col = base * 0.004 + vec3(0.00020, 0.00028, 0.00042);
     }
   }
   // Gentle per-channel shoulder keeps saturation and mid-tone contrast intact.

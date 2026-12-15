@@ -1,54 +1,55 @@
 {
-  "generatedAt": "2026-12-15T08:01:00.644Z",
+  "generatedAt": "2026-12-15T09:46:52.457Z",
   "file": ".benchmark-cache/million-grid.obj",
   "fileBytes": 29929036,
   "vertexCount": 502681,
   "triangleCount": 1002528,
   "gpu": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3090 (0x00002204) Direct3D11 vs_5_0 ps_5_0, D3D11) · WebGL 2.0 (OpenGL ES 3.0 Chromium)",
   "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/120.0.6099.224 Safari/537.36",
-  "viewport": "866 × 785 CSS px",
-  "loadWallMs": 785.4,
-  "endToEndLoadMs": 715.3,
-  "parseMs": 625.4,
-  "bvhWallMs": 423.9,
+  "viewport": "864 × 785 CSS px",
+  "loadWallMs": 861.7,
+  "endToEndLoadMs": 776.2,
+  "parseMs": 677.1,
+  "bvhWallMs": 511.6,
+  "edgeTopologyWallMs": 1193.9,
   "smooth": {
     "cpuSubmitMs": 0.2,
     "drawCalls": 2,
     "triangles": 1002528,
     "orbit": {
-      "frames": 116,
-      "avgMs": 16.67,
-      "p95Ms": 16.7,
-      "maxMs": 16.8,
-      "fps": 60
-    },
-    "pan": {
-      "frames": 134,
-      "avgMs": 8.33,
-      "p95Ms": 16.7,
-      "maxMs": 16.8,
-      "fps": 120.02
-    },
-    "zoom": {
-      "frames": 101,
+      "frames": 118,
       "avgMs": 16.67,
       "p95Ms": 16.8,
+      "maxMs": 16.8,
+      "fps": 60.01
+    },
+    "pan": {
+      "frames": 132,
+      "avgMs": 8.33,
+      "p95Ms": 16.7,
+      "maxMs": 16.7,
+      "fps": 120.01
+    },
+    "zoom": {
+      "frames": 102,
+      "avgMs": 16.67,
+      "p95Ms": 16.7,
       "maxMs": 16.8,
       "fps": 60
     }
   },
   "wireframe": {
-    "cpuSubmitMsWarm": 0,
+    "cpuSubmitMsWarm": 0.3,
     "drawCalls": 3,
     "lines": 3007584,
     "orbit": {
-      "frames": 95,
+      "frames": 93,
       "avgMs": 16.67,
-      "p95Ms": 16.8,
+      "p95Ms": 16.7,
       "maxMs": 16.8,
       "fps": 60
     },
-    "firstSwitchRenderMs": 24.8
+    "firstSwitchRenderMs": 23.6
   },
   "errors": []
 }

@@ -20,9 +20,11 @@ import {
 
 export interface SelectionOverlay {
   modelId: string;
-  kind: 'face' | 'line';
+  kind: 'face' | 'line' | 'edge';
   faceIndex?: number;
   segmentIndex?: number;
+  vertexA?: number;
+  vertexB?: number;
 }
 
 export interface RenderSettings {
@@ -204,6 +206,15 @@ export class MeshRenderer {
       version: String(gl.getParameter(gl.VERSION) ?? ''),
       maxTextureSize: Number(gl.getParameter(gl.MAX_TEXTURE_SIZE) ?? 0),
     };
+  }
+
+  /** Release this WebGL context (used when closing a secondary split view). */
+  dispose(): void {
+    try {
+      this.gl.getExtension('WEBGL_lose_context')?.loseContext();
+    } catch {
+      /* ignore */
+    }
   }
 
   resize(width: number, height: number, dpr: number): boolean {
@@ -493,6 +504,8 @@ export class MeshRenderer {
       }
     } else if (sel.kind === 'line' && sel.segmentIndex !== undefined && sel.segmentIndex * 2 + 1 < mesh.lineSegments.length) {
       indices = [mesh.lineSegments[sel.segmentIndex * 2], mesh.lineSegments[sel.segmentIndex * 2 + 1]];
+    } else if (sel.kind === 'edge' && sel.vertexA !== undefined && sel.vertexB !== undefined) {
+      indices = [sel.vertexA, sel.vertexB];
     }
     const data = new Float32Array(indices.length * 6);
     const inv = 1 / this.unit;
@@ -799,7 +812,7 @@ export class MeshRenderer {
     if (sel) {
       const model = models.find((m) => m.id === sel.modelId && m.visible);
       if (model) {
-        const signature = `${unit}|${sel.modelId}|${sel.kind}|${sel.faceIndex ?? -1}|${sel.segmentIndex ?? -1}`;
+        const signature = `${unit}|${sel.modelId}|${sel.kind}|${sel.faceIndex ?? -1}|${sel.segmentIndex ?? -1}|${sel.vertexA ?? -1}|${sel.vertexB ?? -1}`;
         if (signature !== this.selSignature) this.rebuildSelection(signature, model, sel);
         if (this.selVertexCount > 0) {
           const trans = camera.viewTranslation(this.selAnchor, unit);

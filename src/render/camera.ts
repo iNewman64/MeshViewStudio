@@ -36,6 +36,13 @@ function normalize(v: readonly number[]): Vec3 {
   return [v[0] / l, v[1] / l, v[2] / l];
 }
 
+/** Approximate spacing between adjacent doubles at this magnitude. */
+function ulpAt(value: number): number {
+  const abs = Math.abs(value);
+  if (!Number.isFinite(abs) || abs === 0) return Number.MIN_VALUE;
+  return Math.pow(2, Math.floor(Math.log2(abs)) - 52);
+}
+
 /**
  * Double-precision orbit camera. World-space camera state is kept in Float64; the renderer
  * later normalizes it by the scene unit and splits translations into double-single pairs.
@@ -48,6 +55,8 @@ export class OrbitCamera {
   fovY = FOV_Y;
   aspect = 16 / 9;
   sceneRadius = 1;
+  /** Center of the visible scene bounds; used for off-centre clipping margins. */
+  sceneCenter: Vec3 = [0, 0, 0];
   near = 0.1;
   far = 100;
   minDistance = 1e-10;
@@ -64,9 +73,27 @@ export class OrbitCamera {
   setSceneRadius(radius: number): void {
     const r = Number.isFinite(radius) && radius > 0 ? radius : 1;
     this.sceneRadius = r;
-    this.minDistance = Math.max(r * 1e-10, 1e-300);
+    // Camera-target offsets must stay representable as doubles and large enough for the
+    // GPU's float32 perspective interpolation. Below ~5e-6 scene radii (or a few ULPs of
+    // the scene coordinates) giant single triangles end up with sub-ULP clip-space depth
+    // and produce z-fighting-like checkerboards after an extreme zoom-in / rotate sequence.
+    // 5e-6 R still allows 2×10^5x magnification, far beyond the 1e-8-layer use case.
+    const coordUlp = Math.max(
+      ulpAt(this.sceneCenter[0]),
+      ulpAt(this.sceneCenter[1]),
+      ulpAt(this.sceneCenter[2]),
+    );
+    this.minDistance = Math.max(r * 5e-6, coordUlp * 4, 1e-300);
     this.maxDistance = Math.min(Math.max(r * 1e5, r * 10), Number.MAX_VALUE / 8);
+    this.minDistance = Math.min(this.minDistance, this.maxDistance * 0.5);
     this.distance = clamp(this.distance, this.minDistance, this.maxDistance);
+  }
+
+  /** Update scene bounds without moving the camera (used after visibility changes). */
+  setSceneBounds(center: readonly number[], radius: number): void {
+    this.sceneCenter = [center[0], center[1], center[2]];
+    this.setSceneRadius(radius);
+    this.updateClip();
   }
 
   setAspect(aspect: number): void {
@@ -77,6 +104,7 @@ export class OrbitCamera {
   /** Fit a sphere while keeping the current viewing direction. */
   fit(center: readonly number[], radius: number, aspect = this.aspect): void {
     this.aspect = clamp(aspect, 0.05, 50);
+    this.sceneCenter = [center[0], center[1], center[2]];
     this.setSceneRadius(radius);
     this.target = [center[0], center[1], center[2]];
     const halfX = Math.atan(Math.tan(this.fovY / 2) * this.aspect);
@@ -225,16 +253,38 @@ export class OrbitCamera {
   updateClip(): void {
     const D = this.distance;
     const R = this.sceneRadius;
-    const fitPad = R * 1.25;
-    // Keep the far plane generous while inspecting up close. The depth resolution at the
-    // focus is governed mainly by the ratio near / distance: shrinking near linearly with
-    // distance preserves sub-nanometre relative depth resolution, while a wide far plane
-    // avoids clipping giant triangles at extreme zoom (which can create unstable slivers on
-    // some GPU rasterizers). At fit distance this still encloses the whole bounding sphere.
-    const near = Math.max(D - fitPad, D * 0.08);
-    const far = D + Math.max(fitPad, D * 12);
+    const dx = this.sceneCenter[0] - this.target[0];
+    const dy = this.sceneCenter[1] - this.target[1];
+    const dz = this.sceneCenter[2] - this.target[2];
+    const targetOffset = Math.hypot(dx, dy, dz);
+    // Clipping margins must account for the pivot being wherever the user last zoomed /
+    // panned, not necessarily the scene center. Once the orbit pivot is a surface point,
+    // rotating around it can put the rest of the mesh closer to the camera than the pivot;
+    // a near plane derived only from distance - 1.25R then cuts a jagged hole in the mesh
+    // when zooming back out. Padding by `targetOffset + 1.15R` keeps the whole visible
+    // scene inside the near plane; `near` is also allowed to relax to 1% of D while zoomed
+    // in, which still gives ample depth resolution for 1e-8 layers at high magnification.
+    const nearPad = Math.max(R * 1.25, targetOffset + R * 1.15);
+    const farPad = Math.max(R * 1.25 + targetOffset, D * 12);
+    const near = Math.max(D - nearPad, D * 0.01);
+    const far = D + farPad;
     this.near = Number.isFinite(near) && near > 0 ? near : Math.max(D * 0.01, 1e-300);
     this.far = Number.isFinite(far) && far > this.near ? far : this.near + Math.max(D, R);
+  }
+
+  copyFrom(other: OrbitCamera): void {
+    this.target = [other.target[0], other.target[1], other.target[2]];
+    this.sceneCenter = [other.sceneCenter[0], other.sceneCenter[1], other.sceneCenter[2]];
+    this.distance = other.distance;
+    this.yaw = other.yaw;
+    this.pitch = other.pitch;
+    this.fovY = other.fovY;
+    this.aspect = other.aspect;
+    this.sceneRadius = other.sceneRadius;
+    this.minDistance = other.minDistance;
+    this.maxDistance = other.maxDistance;
+    this.near = other.near;
+    this.far = other.far;
   }
 
   orbitBy(dx: number, dy: number): void {

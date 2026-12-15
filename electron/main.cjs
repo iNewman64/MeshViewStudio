@@ -22,8 +22,11 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
-let mainWindow = null;
-let launchFile = '';
+/** All project windows are peers; scenes live independently in each renderer process. */
+const windows = new Set();
+/** Initial OBJ path handed once to each freshly created window. */
+const launchFiles = new Map();
+let initialLaunchFile = '';
 
 function findObjArg(argv) {
   if (!Array.isArray(argv)) return '';
@@ -108,8 +111,8 @@ async function readFileEntry(targetPath) {
   };
 }
 
-function createWindow() {
-  mainWindow = new BrowserWindow({
+function createWindow(fileToOpen = '') {
+  const win = new BrowserWindow({
     width: 1460,
     height: 930,
     minWidth: 1100,
@@ -133,80 +136,58 @@ function createWindow() {
     },
   });
 
-  mainWindow.once('ready-to-show', () => {
-    mainWindow.show();
+  windows.add(win);
+  const wcId = win.webContents.id;
+  launchFiles.set(wcId, fileToOpen || '');
+  win.once('ready-to-show', () => {
+    win.show();
   });
-  mainWindow.on('closed', () => {
-    mainWindow = null;
+  win.on('closed', () => {
+    windows.delete(win);
+    launchFiles.delete(wcId);
   });
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+  win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
     return { action: 'deny' };
   });
-  mainWindow.webContents.on('will-navigate', (event, url) => {
+  win.webContents.on('will-navigate', (event, url) => {
     const allowed = isDev && url.startsWith(process.env.MESHVIEW_DEV_URL || '');
     if (!allowed && !url.startsWith(`${APP_SCHEME}://${APP_HOST}/`)) event.preventDefault();
   });
 
   if (isDev) {
-    mainWindow.loadURL(process.env.MESHVIEW_DEV_URL);
-    if (process.env.MESHVIEW_DEVTOOLS === '1') mainWindow.webContents.openDevTools({ mode: 'detach' });
+    win.loadURL(process.env.MESHVIEW_DEV_URL);
+    if (process.env.MESHVIEW_DEVTOOLS === '1') win.webContents.openDevTools({ mode: 'detach' });
   } else {
-    mainWindow.loadURL(`${APP_SCHEME}://${APP_HOST}/index.html`);
+    win.loadURL(`${APP_SCHEME}://${APP_HOST}/index.html`);
   }
+  return win;
 }
 
-function sendOpenFilePath(filePath) {
-  if (!mainWindow || !filePath) return;
-  if (mainWindow.webContents.isLoading()) {
-    mainWindow.webContents.once('did-finish-load', () => {
-      mainWindow?.webContents.send('app:open-file-path', filePath);
-    });
-  } else {
-    mainWindow.webContents.send('app:open-file-path', filePath);
-  }
-}
+// No single-instance lock: every launch (and File → New Project) is an independent project.
+// Each BrowserWindow has its own renderer, AppState, renderer context and model list.
+initialLaunchFile = findObjArg(process.argv);
 
-const gotLock = app.requestSingleInstanceLock();
-if (!gotLock) {
-  app.quit();
-} else {
-  app.on('second-instance', (_event, commandLine) => {
-    const file = findObjArg(commandLine);
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show();
-      mainWindow.focus();
-      if (file) sendOpenFilePath(file);
-    } else {
-      launchFile = file || launchFile;
-      if (app.isReady()) createWindow();
-    }
-  });
-}
+app.whenReady().then(async () => {
+  Menu.setApplicationMenu(null);
+  if (!isDev) await registerAppProtocol();
+  registerIpc();
+  createWindow(initialLaunchFile);
+  initialLaunchFile = '';
+});
 
-if (gotLock) {
-  launchFile = findObjArg(process.argv);
-
-  app.whenReady().then(async () => {
-    Menu.setApplicationMenu(null);
-    if (!isDev) await registerAppProtocol();
-    registerIpc();
-    createWindow();
-  });
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
-  });
-  app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') app.quit();
-  });
-}
+app.on('activate', () => {
+  if (BrowserWindow.getAllWindows().length === 0) createWindow();
+});
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});
 
 function registerIpc() {
-  ipcMain.handle('dialog:openObj', async () => {
-    if (!mainWindow) return [];
-    const result = await dialog.showOpenDialog(mainWindow, {
+  ipcMain.handle('dialog:openObj', async (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win) return [];
+    const result = await dialog.showOpenDialog(win, {
       title: '打开 OBJ 网格',
       buttonLabel: '打开',
       properties: ['openFile', 'multiSelections'],
@@ -247,16 +228,32 @@ function registerIpc() {
     }
   });
 
-  ipcMain.handle('app:getLaunchFile', () => launchFile);
+  ipcMain.handle('app:getLaunchFile', (event) => {
+    const file = launchFiles.get(event.sender.id) || '';
+    launchFiles.delete(event.sender.id);
+    return file;
+  });
 
-  ipcMain.handle('dialog:savePng', async (_event, payload) => {
-    if (!mainWindow) return { saved: false, error: '窗口不可用' };
+  ipcMain.handle('window:newProject', (event) => {
+    const parent = BrowserWindow.fromWebContents(event.sender);
+    const win = createWindow('');
+    if (parent) {
+      const [px, py] = parent.getPosition();
+      win.setPosition(px + 34, py + 34);
+    }
+    win.once('ready-to-show', () => win.focus());
+    return true;
+  });
+
+  ipcMain.handle('dialog:savePng', async (event, payload) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win) return { saved: false, error: '窗口不可用' };
     const bytes = payload?.bytes;
     if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
       return { saved: false, error: '没有可保存的图像数据' };
     }
     const defaultName = typeof payload?.defaultName === 'string' ? payload.defaultName : 'meshview-snapshot.png';
-    const result = await dialog.showSaveDialog(mainWindow, {
+    const result = await dialog.showSaveDialog(win, {
       title: '保存视图快照',
       defaultPath: defaultName,
       filters: [{ name: 'PNG 图像', extensions: ['png'] }],

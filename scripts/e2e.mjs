@@ -43,12 +43,41 @@ async function freshPage(context) {
     if (m.type() === 'error') consoleErrors.push(`${currentSection}: ${m.text()}`);
   });
   await page.goto(server.url, { waitUntil: 'networkidle' });
+  // Every acceptance section starts from clean default display / pick preferences. The
+  // settings still persist within each page (and in real use across windows), this only
+  // avoids one section's style / pick-mode leaking into the next independent scenario.
+  await page.evaluate(() => localStorage.removeItem('meshview.prefs.v1'));
+  await page.reload({ waitUntil: 'networkidle' });
   await waitForSampleOrModel(page);
   return page;
 }
 
 async function pickAtLocal(page, x, y) {
   return page.evaluate(([px, py]) => window.__meshview.pickAtLocal(px, py), [x, y]);
+}
+
+async function surfacePatchStats(page) {
+  return page.evaluate(() => {
+    const c = document.getElementById('viewport');
+    const gl = c.getContext('webgl2');
+    const w = 96;
+    const h = 64;
+    const x0 = Math.floor((c.width - w) / 2);
+    const y0 = Math.floor((c.height - h) / 2);
+    const buf = new Uint8Array(w * h * 4);
+    gl.readPixels(x0, y0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    let bright = 0;
+    let dark = 0;
+    for (let i = 0; i < w * h; i++) {
+      const r = buf[i * 4];
+      const g = buf[i * 4 + 1];
+      const b = buf[i * 4 + 2];
+      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      if (r > 120 && g > 90 && lum > 95) bright++;
+      else if (lum < 70) dark++;
+    }
+    return { bright, dark, total: w * h, brightFraction: bright / (w * h), darkFraction: dark / (w * h) };
+  });
 }
 
 try {
@@ -63,6 +92,21 @@ try {
   section('欢迎页、示例载入与拾取');
   let page = await freshPage(context);
   check('欢迎页显示', await page.locator('#welcome').isVisible());
+  const welcomeCopy = await page.locator('#welcome').innerText();
+  check(
+    '欢迎页文案精简、无装饰性标签',
+    !/每一处细节|PRECISION MESH|Float64|GPU 局部原点/.test(welcomeCopy) && welcomeCopy.includes('打开 OBJ') && welcomeCopy.length < 110,
+    welcomeCopy,
+  );
+  const removedChrome = await page.evaluate(() => ({
+    gpuChip: Boolean(document.getElementById('gpu-chip')),
+    tips: Boolean(document.querySelector('.tips-section')),
+    footnote: Boolean(document.querySelector('.inspector-footnote')),
+    lightingHint: Boolean(document.getElementById('lighting-hint')),
+    leftFooter: Boolean(document.querySelector('.left-footer')),
+    menuHint: Boolean(document.querySelector('.menubar-hint')),
+  }));
+  check('移除顶部 WebGL 2 徽标、操作速览、精度脚注等冗余区块', Object.values(removedChrome).every((v) => !v), JSON.stringify(removedChrome));
   check('WebGL 2 初始化成功', await page.evaluate(() => document.getElementById('modal-backdrop').hidden));
   check(
     '渲染器信息存在',
@@ -83,6 +127,15 @@ try {
   const coords = await page.locator('#pick-x').textContent();
   check('悬停拾取到四边面', hover.kind === 'face' && hover.polygonSize === 4, JSON.stringify(hover).slice(0, 200));
   check('坐标默认 10 位小数', /^[−-]?\d+\.\d{10}$/.test(coords), coords);
+  const pickFonts = await page.evaluate(() => ({
+    x: parseFloat(getComputedStyle(document.getElementById('pick-x')).fontSize),
+    kind: parseFloat(getComputedStyle(document.getElementById('pick-kind')).fontSize),
+    model: parseFloat(getComputedStyle(document.getElementById('pick-model')).fontSize),
+    label: parseFloat(getComputedStyle(document.querySelector('.coord-label')).fontSize),
+    sub: parseFloat(getComputedStyle(document.querySelector('#pick-sub .sub-row code')).fontSize),
+    empty: parseFloat(getComputedStyle(document.getElementById('pick-empty')).fontSize),
+  }));
+  check('拾取信息文字层级已放大', pickFonts.x >= 12 && pickFonts.kind >= 12 && pickFonts.model >= 11 && pickFonts.label >= 11 && pickFonts.sub >= 11 && pickFonts.empty >= 12, JSON.stringify(pickFonts));
   check('检查器显示法向/质心/面积/拓扑', ['法向', '质心', '面积', '拓扑'].every((t) => hover && true) && (await page.locator('#pick-sub').innerText()).includes('法向'));
   await page.mouse.click(cx, cy);
   await page.waitForFunction(() => Boolean(window.__meshview.getState().locked));
@@ -249,9 +302,10 @@ try {
     names: window.__meshview.getState().models.map((m) => m.name),
     tree: document.getElementById('file-tree').innerText,
     count: document.getElementById('tree-count').textContent,
-    left: document.getElementById('left-summary').textContent,
+    title: document.getElementById('title-doc').textContent,
+    noTips: !document.querySelector('.tips-section') && !document.querySelector('.left-footer'),
   }));
-  check('多文件场景与文件树', multi.names.length === 2 && multi.count === '2' && multi.tree.includes('mixed-primitives.obj') && multi.tree.includes('torus-knot.obj') && multi.left.includes('2 模型'), JSON.stringify(multi).slice(0, 260));
+  check('多文件场景与文件树', multi.names.length === 2 && multi.count === '2' && multi.tree.includes('mixed-primitives.obj') && multi.tree.includes('torus-knot.obj') && multi.title.includes('未命名工程') && multi.noTips, JSON.stringify(multi).slice(0, 260));
   await page.close();
 
   // ── 5. Thin sheets at 1e-8 + huge coordinates + extreme zoom ─────────────
@@ -366,6 +420,282 @@ try {
   await page.locator('#pick-vertex-details summary').click();
   check('展开面顶点坐标列表', (await page.locator('#pick-vertices .vertex-line').count()) >= 3);
   await page.screenshot({ path: path.join(TEST_RESULTS, 'e2e', '06-precision-tetra.png') });
+  await page.close();
+
+  // ── 7. Backlight rules on a pair of opposite-winding triangles ───────────
+  section('背面补光：反向面片几乎消失 / 明显较暗');
+  page = await freshPage(context);
+  await page.setInputFiles('#file-input', path.join(ROOT, 'tests', 'fixtures', 'backface-pair.obj'));
+  await waitForModelLoaded(page);
+  await waitForBvhReady(page);
+  await page.waitForTimeout(200);
+  await page.locator('#view-presets button[data-preset="top"]').click();
+  await page.waitForTimeout(350);
+  const readBacklightPair = () =>
+    page.evaluate(() => {
+      const c = document.getElementById('viewport');
+      const gl = c.getContext('webgl2');
+      const rect = c.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      const pts = [
+        ['front', [-0.9, -0.26666666666666666, 0]],
+        ['back', [0.9, -0.26666666666666666, 0]],
+      ];
+      const out = {};
+      for (const [name, point] of pts) {
+        const p = window.__meshview.projectPoint(point);
+        const px = Math.max(0, Math.min(c.width - 1, Math.floor(p.x * dpr)));
+        const py = Math.max(0, Math.min(c.height - 1, Math.floor((rect.height - p.y) * dpr)));
+        const u = new Uint8Array(4);
+        gl.readPixels(px, py, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, u);
+        out[name] = [...u];
+      }
+      const s = window.__meshview.getState();
+      return { ...out, backlight: s.backlight, style: s.style };
+    });
+  const meanRgb = (p) => (p[0] + p[1] + p[2]) / 3;
+  const backOn = await readBacklightPair();
+  check('背面补光开启：反向面片明显较暗但仍可辨', backOn.backlight === true && backOn.style === 'smooth' && meanRgb(backOn.back) < meanRgb(backOn.front) * 0.65 && meanRgb(backOn.back) > 40, JSON.stringify({ front: backOn.front, back: backOn.back, meanFront: meanRgb(backOn.front), meanBack: meanRgb(backOn.back) }));
+  await page.locator('#btn-backlight').click();
+  await page.waitForTimeout(300);
+  const backOff = await readBacklightPair();
+  check('关闭背面补光：反向面片暗到几乎不可见', backOff.backlight === false && meanRgb(backOff.back) < 25 && meanRgb(backOff.back) < meanRgb(backOff.front) * 0.15, JSON.stringify({ front: backOff.front, back: backOff.back, meanFront: meanRgb(backOff.front), meanBack: meanRgb(backOff.back) }));
+  check('背面补光关闭不改变正向面的明暗', Math.abs(meanRgb(backOff.front) - meanRgb(backOn.front)) <= 3, JSON.stringify({ on: backOn.front, off: backOff.front }));
+  await page.locator('#btn-backlight').click();
+  await page.locator('.tool-mode[data-style="flat"]').click();
+  await page.waitForTimeout(250);
+  const flatOn = await readBacklightPair();
+  check('面法向渲染样式遵循相同规则', flatOn.style === 'flat' && flatOn.backlight === true && meanRgb(flatOn.back) < meanRgb(flatOn.front) * 0.65 && meanRgb(flatOn.back) > 35, JSON.stringify({ front: flatOn.front, back: flatOn.back }));
+  await page.screenshot({ path: path.join(TEST_RESULTS, 'e2e', '07-backlight-pair.png') });
+  await page.close();
+
+  // ── 8. Mesh boundary edge picking and adjacent faces ──────────────────────
+  section('网格边拾取与邻接面片信息');
+  page = await freshPage(context);
+  await page.setInputFiles('#file-input', path.join(SAMPLES, 'torus-knot.obj'));
+  await waitForModelLoaded(page);
+  await waitForBvhReady(page);
+  await page.waitForTimeout(200);
+  await page.locator('#pick-modes button[data-pick="line"]').click();
+  await page.waitForTimeout(150);
+  const boxE = await page.locator('#viewport').boundingBox();
+  let edgeTarget = null;
+  outerEdge: for (let ly = 140; ly <= 640; ly += 8) {
+    for (let lx = 160; lx <= 700; lx += 8) {
+      const info = await pickAtLocal(page, lx, ly);
+      if (info && info.kind === 'edge' && info.boundary) {
+        edgeTarget = { lx, ly, info };
+        break outerEdge;
+      }
+    }
+  }
+  check('线段模式命中网格面片边界', Boolean(edgeTarget) && edgeTarget.info.kind === 'edge' && edgeTarget.info.boundary === true, JSON.stringify(edgeTarget?.info).slice(0, 220));
+  if (edgeTarget) {
+    await page.mouse.move(boxE.x + edgeTarget.lx, boxE.y + edgeTarget.ly);
+    await page.waitForFunction(() => window.__meshview.getState().hover?.kind === 'edge', null, { timeout: 5000 });
+    const edgeHover = await page.evaluate(() => window.__meshview.getState().hover);
+    check(
+      '边界显示两个邻接原面片',
+      edgeHover.adjacentFaces.length === 2 && edgeHover.adjacentFaces[0].faceIndex !== edgeHover.adjacentFaces[1].faceIndex && edgeHover.adjacentFaces.every((f) => f.polygonSize === 4 && f.area > 0),
+      JSON.stringify(edgeHover.adjacentFaces).slice(0, 260),
+    );
+    await page.mouse.click(boxE.x + edgeTarget.lx, boxE.y + edgeTarget.ly);
+    await page.waitForFunction(() => window.__meshview.getState().locked?.kind === 'edge');
+    await page.waitForTimeout(160);
+    const edgePanel = await page.locator('.pick-card').innerText();
+    check('边界拾取面板显示类型与邻接面片摘要', edgePanel.includes('网格边') && edgePanel.includes('面片边界') && edgePanel.includes('2 个邻接面片') && edgePanel.includes('面 #') && edgePanel.includes('邻接'), edgePanel.slice(0, 500));
+    await page.locator('#pick-vertex-details summary').click();
+    await page.waitForTimeout(140);
+    check('邻接面片详情列出两个面（法向 / 面积 / 质心）', (await page.locator('#pick-vertices .edge-face-line').count()) === 2 && (await page.locator('#pick-vertices').innerText()).includes('法向') && (await page.locator('#pick-vertices').innerText()).includes('面积') && (await page.locator('#pick-vertices').innerText()).includes('质心'));
+    await page.screenshot({ path: path.join(TEST_RESULTS, 'e2e', '08-mesh-edge.png') });
+    await page.locator('#btn-unlock').click();
+    await page.waitForTimeout(120);
+  }
+  let diagonalTarget = null;
+  for (let ly = 140; ly <= 640 && !diagonalTarget; ly += 8) {
+    for (let lx = 160; lx <= 700 && !diagonalTarget; lx += 8) {
+      const info = await pickAtLocal(page, lx, ly);
+      if (info && info.kind === 'edge' && info.boundary === false) diagonalTarget = info;
+    }
+  }
+  check('四边形内三角剖分对角线可拾取且只归属一个原面片', Boolean(diagonalTarget) && diagonalTarget.adjacentFaces.length === 1 && diagonalTarget.boundary === false, JSON.stringify(diagonalTarget).slice(0, 220));
+  await page.close();
+
+  // ── 9. Extreme-zoom regression: guard + pivot-aware clip planes ───────────
+  section('极限缩放 / 转动 / 缩回的显示回归');
+  page = await freshPage(context);
+  await page.setInputFiles('#file-input', path.join(SAMPLES, 'precision-tetra.obj'));
+  await waitForModelLoaded(page);
+  await waitForBvhReady(page);
+  await page.waitForTimeout(220);
+  const boxZ = await page.locator('#viewport').boundingBox();
+  const zx = boxZ.x + boxZ.width * 0.5;
+  const zy = boxZ.y + boxZ.height * 0.5;
+  await page.mouse.move(zx, zy);
+  await page.waitForFunction(() => window.__meshview.getState().hover?.kind === 'face');
+  await page.keyboard.down('Shift');
+  for (let i = 0; i < 20; i++) {
+    await page.mouse.wheel(0, -100);
+    await page.waitForTimeout(28);
+  }
+  await page.keyboard.up('Shift');
+  await page.waitForTimeout(260);
+  const guarded = await page.evaluate(() => {
+    const d = window.__meshview.getDebug();
+    return { distance: d.camera.distance, minDistance: d.camera.minDistance, radius: d.radius, near: d.camera.near, far: d.camera.far };
+  });
+  check('极限滚轮缩放被限制在安全下限（5e-6 场景半径 / 至少 4 ULP）', guarded.distance >= guarded.minDistance * 0.999 && guarded.distance <= guarded.minDistance * 1.01 && guarded.minDistance >= guarded.radius * 5e-6 * 0.999 && guarded.minDistance >= 4 * 1.49e-8 * 0.9, JSON.stringify(guarded));
+  const patchIn = await surfacePatchStats(page);
+  check('极限放大下的表面连续，无棋盘伪影 / 空洞', patchIn.brightFraction > 0.9 && patchIn.darkFraction < 0.05, JSON.stringify(patchIn));
+  await page.screenshot({ path: path.join(TEST_RESULTS, 'e2e', '09-deep-zoom-guarded.png') });
+  await page.mouse.move(zx, zy);
+  await page.mouse.down();
+  await page.mouse.move(zx + 140, zy + 30, { steps: 16 });
+  await page.mouse.up();
+  await page.waitForTimeout(250);
+  const patchRotated = await surfacePatchStats(page);
+  check('极限放大时转动视角显示正常', patchRotated.brightFraction > 0.9 && patchRotated.darkFraction < 0.05, JSON.stringify(patchRotated));
+  await page.mouse.move(zx, zy);
+  for (let i = 0; i < 5; i++) {
+    await page.mouse.wheel(0, 100);
+    await page.waitForTimeout(45);
+  }
+  await page.waitForTimeout(320);
+  const patchOut = await surfacePatchStats(page);
+  const afterOut = await page.evaluate(() => {
+    const d = window.__meshview.getDebug();
+    return { distance: d.camera.distance, near: d.camera.near, far: d.camera.far };
+  });
+  check('从极限放大缩小后无棋盘 / 斑驳伪影，距离正常增大', patchOut.brightFraction > 0.9 && patchOut.darkFraction < 0.05 && afterOut.distance > guarded.distance * 2.5, JSON.stringify({ patchOut, afterOut }));
+  await page.screenshot({ path: path.join(TEST_RESULTS, 'e2e', '10-deep-zoom-after-out.png') });
+  await page.close();
+
+  section('离心轨道缩回：裁剪面覆盖回归');
+  page = await freshPage(context);
+  await page.setInputFiles('#file-input', path.join(SAMPLES, 'torus-knot.obj'));
+  await waitForModelLoaded(page);
+  await waitForBvhReady(page);
+  await page.waitForTimeout(220);
+  const boxT = await page.locator('#viewport').boundingBox();
+  const txc = boxT.x + boxT.width * 0.5;
+  const tyc = boxT.y + boxT.height * 0.5;
+  await page.mouse.move(txc, tyc);
+  await page.waitForFunction(() => window.__meshview.getState().hover?.kind === 'face');
+  for (let i = 0; i < 24; i++) {
+    await page.mouse.wheel(0, -100);
+    await page.waitForTimeout(24);
+  }
+  await page.waitForTimeout(180);
+  await page.mouse.move(txc, tyc);
+  await page.mouse.down();
+  await page.mouse.move(txc + 520, tyc, { steps: 30 });
+  await page.mouse.up();
+  await page.waitForTimeout(240);
+  for (let i = 0; i < 28; i++) {
+    await page.keyboard.press('-');
+    await page.waitForTimeout(32);
+  }
+  await page.waitForTimeout(350);
+  const clip = await page.evaluate(() => {
+    const c = window.__meshview.getDebug().camera;
+    const cp = Math.cos(c.pitch);
+    const fwd = [-cp * Math.cos(c.yaw), -cp * Math.sin(c.yaw), -Math.sin(c.pitch)];
+    const off = [c.sceneCenter[0] - c.target[0], c.sceneCenter[1] - c.target[1], c.sceneCenter[2] - c.target[2]];
+    const centerDepth = c.distance + fwd[0] * off[0] + fwd[1] * off[1] + fwd[2] * off[2];
+    return { near: c.near, far: c.far, nearest: centerDepth - c.sceneRadius, farthest: centerDepth + c.sceneRadius, distance: c.distance };
+  });
+  check('离轴轨道缩回后近 / 远裁剪面仍完整包住可见场景包围球', clip.near <= clip.nearest + 1e-9 && clip.far >= clip.farthest - 1e-9, JSON.stringify(clip));
+  check('缩回后的相机距离与裁剪范围有效', clip.distance > 1 && clip.far > clip.distance && clip.near > 0 && clip.near < clip.distance, JSON.stringify(clip));
+  await page.screenshot({ path: path.join(TEST_RESULTS, 'e2e', '11-offcenter-clip.png') });
+  await page.close();
+
+  // ── 10. Horizontal / vertical split views, independent cameras ────────────
+  section('视图分割：水平 / 垂直与独立相机');
+  page = await freshPage(context);
+  await page.setInputFiles('#file-input', path.join(SAMPLES, 'torus-knot.obj'));
+  await waitForModelLoaded(page);
+  await waitForBvhReady(page);
+  await page.waitForTimeout(220);
+  const camBeforeSplit = await page.evaluate(() => window.__meshview.getDebug().camera);
+  await page.locator('.menu-root[data-menu="view"] .menu-trigger').click();
+  const viewMenuText = await page.locator('.menu-root[data-menu="view"] .menu-pop').innerText();
+  check('“视图”菜单列出水平分割、垂直分割与取消分割', viewMenuText.includes('水平分割视图（上下）') && viewMenuText.includes('垂直分割视图（左右）') && viewMenuText.includes('取消视图分割'), viewMenuText.slice(0, 260));
+  await page.locator('.menu-item[data-action="split:h"]').click();
+  await page.waitForFunction(() => window.__meshview.getState().paneCount === 2 && window.__meshview.getState().viewSplit === 'h');
+  await page.waitForTimeout(450);
+  const splitH = await page.evaluate(() => {
+    const panes = [...document.querySelectorAll('.view-pane')].map((pane) => {
+      const r = pane.getBoundingClientRect();
+      return { id: pane.id, x: r.x, y: r.y, width: r.width, height: r.height, cls: pane.className };
+    });
+    const d = window.__meshview.getDebug();
+    const s = window.__meshview.getState();
+    return { panes, cameras: d.cameras, split: s.viewSplit, count: s.paneCount, active: s.activePane, grid: document.getElementById('view-grid').className };
+  });
+  check('水平分割为上下两个视口', splitH.count === 2 && splitH.split === 'h' && splitH.panes.length === 2 && splitH.panes[1].y >= splitH.panes[0].y + splitH.panes[0].height - 2 && Math.abs(splitH.panes[0].x - splitH.panes[1].x) < 1, JSON.stringify(splitH.panes));
+  check('第二个视口共享当前视角、渲染与网格', splitH.cameras.length === 2 && Math.abs(splitH.cameras[1].yaw - splitH.cameras[0].yaw) < 1e-9 && Math.abs(splitH.cameras[1].distance - splitH.cameras[0].distance) < 1e-9 && splitH.cameras[1].width > 200 && splitH.cameras[1].height > 200 && Math.abs(splitH.cameras[0].yaw - camBeforeSplit.yaw) < 1e-9);
+  const secondaryPick = await page.evaluate(() => {
+    const pane = document.getElementById('pane-secondary');
+    const r = pane.getBoundingClientRect();
+    return { info: window.__meshview.pickAtLocal(r.width * 0.5, r.height * 0.5, 1) };
+  });
+  check('第二个视口可进行面拾取', secondaryPick.info?.kind === 'face', JSON.stringify(secondaryPick).slice(0, 160));
+  const sbox = await page.locator('#pane-secondary').boundingBox();
+  await page.mouse.move(sbox.x + sbox.width * 0.5, sbox.y + sbox.height * 0.5);
+  await page.mouse.down();
+  await page.mouse.move(sbox.x + sbox.width * 0.5 + 80, sbox.y + sbox.height * 0.5 + 20, { steps: 10 });
+  await page.mouse.up();
+  await page.waitForTimeout(350);
+  const afterDrag = await page.evaluate(() => ({ cameras: window.__meshview.getDebug().cameras, state: window.__meshview.getState() }));
+  check('拖动第二个视口仅改变其自身相机，并切换为活动视口', afterDrag.state.activePane === 1 && Math.abs(afterDrag.cameras[0].yaw - camBeforeSplit.yaw) < 1e-9 && Math.abs(afterDrag.cameras[1].yaw - camBeforeSplit.yaw) > 0.2, JSON.stringify({ primaryYaw: afterDrag.cameras[0].yaw, secondaryYaw: afterDrag.cameras[1].yaw, active: afterDrag.state.activePane }));
+  await page.screenshot({ path: path.join(TEST_RESULTS, 'e2e', '12-split-horizontal.png') });
+  await page.locator('.menu-root[data-menu="view"] .menu-trigger').click();
+  await page.locator('.menu-item[data-action="split:v"]').click();
+  await page.waitForFunction(() => window.__meshview.getState().viewSplit === 'v');
+  await page.waitForTimeout(450);
+  const splitV = await page.evaluate(() => ({
+    panes: [...document.querySelectorAll('.view-pane')].map((pane) => { const r = pane.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; }),
+    state: window.__meshview.getState(),
+  }));
+  check('垂直分割为左右两个视口', splitV.state.viewSplit === 'v' && splitV.state.paneCount === 2 && splitV.panes.length === 2 && splitV.panes[1].x >= splitV.panes[0].x + splitV.panes[0].width - 2 && Math.abs(splitV.panes[0].y - splitV.panes[1].y) < 1, JSON.stringify(splitV.panes));
+  await page.screenshot({ path: path.join(TEST_RESULTS, 'e2e', '13-split-vertical.png') });
+  await page.locator('.menu-root[data-menu="view"] .menu-trigger').click();
+  await page.locator('.menu-item[data-action="split:none"]').click();
+  await page.waitForFunction(() => window.__meshview.getState().paneCount === 1 && window.__meshview.getState().viewSplit === 'none');
+  await page.waitForTimeout(350);
+  const unsplit = await page.evaluate(() => ({ state: window.__meshview.getState(), secondary: Boolean(document.getElementById('pane-secondary')), width: document.getElementById('viewport').getBoundingClientRect().width }));
+  check('取消分割回到单视口并回到主相机', unsplit.state.paneCount === 1 && unsplit.state.activePane === 0 && !unsplit.secondary && unsplit.width > 700, JSON.stringify(unsplit));
+  await page.close();
+
+  // ── 11. Independent project windows (browser fallback path) ───────────────
+  section('工程多开：独立窗口与独立场景');
+  page = await freshPage(context);
+  await page.setInputFiles('#file-input', path.join(SAMPLES, 'torus-knot.obj'));
+  await waitForModelLoaded(page);
+  await waitForBvhReady(page);
+  await page.locator('.menu-root[data-menu="file"] .menu-trigger').click();
+  const fileMenuText = await page.locator('.menu-root[data-menu="file"] .menu-pop').innerText();
+  check('文件菜单提供“新建工程窗口”', fileMenuText.includes('新建工程窗口'));
+  const popupPromise = context.waitForEvent('page');
+  await page.locator('.menu-item[data-action="newProject"]').click();
+  const popup = await popupPromise;
+  popup.on('pageerror', (e) => pageErrors.push(`new-project popup: ${e.message}`));
+  popup.on('console', (m) => {
+    if (m.type() === 'error') consoleErrors.push(`new-project popup: ${m.text()}`);
+  });
+  await popup.waitForLoadState('domcontentloaded');
+  await waitForSampleOrModel(popup);
+  await popup.waitForTimeout(250);
+  const newProject = await popup.evaluate(() => ({ models: window.__meshview.getState().models.length, welcome: !document.getElementById('welcome').hidden, panes: window.__meshview.getState().paneCount }));
+  const firstProject = await page.evaluate(() => window.__meshview.getState().models.map((m) => m.name));
+  check('新建工程是独立窗口，初始工程为空且原窗口保留自己的模型', newProject.models === 0 && newProject.welcome === true && newProject.panes === 1 && firstProject.length === 1 && firstProject[0] === 'torus-knot.obj', JSON.stringify({ newProject, firstProject }));
+  await popup.setInputFiles('#file-input', path.join(SAMPLES, 'precision-tetra.obj'));
+  await waitForModelLoaded(popup);
+  await waitForBvhReady(popup);
+  const secondProject = await popup.evaluate(() => window.__meshview.getState().models.map((m) => m.name));
+  const firstAfter = await page.evaluate(() => window.__meshview.getState().models.map((m) => m.name));
+  check('不同工程窗口的场景相互独立', secondProject.length === 1 && secondProject[0] === 'precision-tetra.obj' && firstAfter.length === 1 && firstAfter[0] === 'torus-knot.obj', JSON.stringify({ secondProject, firstAfter }));
+  await popup.close();
   await page.close();
 
   check('全流程无页面异常', pageErrors.length === 0, pageErrors.slice(0, 4).join(' | '));

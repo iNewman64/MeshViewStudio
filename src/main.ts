@@ -10,6 +10,9 @@ import type {
   RenderStyle,
   SceneModel,
   VertexPick,
+  EdgePick,
+  EdgeTopologyData,
+  BVHData,
 } from './types';
 import {
   formatBytes,
@@ -26,7 +29,7 @@ import { OrbitCamera, type ViewPreset } from './render/camera';
 import { MeshRenderer, type RenderSettings, type RenderStats, type SelectionOverlay } from './render/renderer';
 import { ScenePicker } from './interaction/picker';
 import { icon } from './ui/icons';
-import { buildHeroArt, renderAxisGizmo } from './ui/hero';
+import { renderAxisGizmo } from './ui/hero';
 import { buildMenus, MenuController, type MenuEntry, type MenuState } from './ui/menus';
 
 // ───────────────────────────── Constants ─────────────────────────────
@@ -60,13 +63,31 @@ const PICK_LABELS: Record<PickMode, string> = {
   auto: '智能拾取',
   vertex: '顶点拾取',
   face: '面片拾取',
-  line: '线段拾取',
+  line: '网格边 / 线段拾取',
 };
 
 const DIGIT_STEPS = [4, 6, 8, 10, 12];
 const PREFS_KEY = 'meshview.prefs.v1';
 const RECENT_KEY = 'meshview.recent.v1';
 const SAMPLE_URL = 'samples/torus-knot.obj';
+
+const SECONDARY_PANE_HTML = [
+  '<canvas class="viewport-canvas" tabindex="0" aria-label="三维模型视图 2"></canvas>',
+  '<div class="vp-top-left">',
+  '  <div class="vp-chip"><span class="live-dot"></span><span class="vp-view-label" data-view-label>视图 2 · 透视</span></div>',
+  '  <div class="vp-crumb">场景 / 未命名工程</div>',
+  '</div>',
+  '<div class="vp-top-right">',
+  '  <div class="axis-card"><svg class="axis-gizmo" viewBox="0 0 100 100" aria-label="方向指示器"></svg></div>',
+  '  <div class="view-presets" role="group" aria-label="预设视角">',
+  '    <button type="button" data-preset="front">前</button><button type="button" data-preset="right">右</button>',
+  '    <button type="button" data-preset="top">顶</button><button type="button" data-preset="iso" title="等轴测视图">等轴测</button>',
+  '  </div>',
+  '</div>',
+  '<div class="vp-bottom-right"><div class="vp-stats-chip" hidden></div></div>',
+  '<div class="vp-marker hover" hidden></div>',
+  '<div class="vp-marker locked" hidden><span class="locked-ring"></span><span class="locked-label"></span></div>',
+].join('');
 
 interface RecentItem {
   path: string;
@@ -108,6 +129,25 @@ interface DragState {
   lastX: number;
   lastY: number;
   moved: boolean;
+  paneIndex: number;
+}
+
+interface ViewPane {
+  index: number;
+  root: HTMLElement;
+  canvas: HTMLCanvasElement;
+  renderer: MeshRenderer;
+  camera: OrbitCamera;
+  picker: ScenePicker;
+  lastStats: RenderStats | null;
+  axis: SVGSVGElement;
+  crumb: HTMLElement;
+  viewLabel: HTMLElement;
+  statsChip: HTMLElement;
+  markerHover: HTMLElement;
+  markerLocked: HTMLElement;
+  markerLabel: HTMLElement;
+  presets: HTMLElement;
 }
 
 interface AppState {
@@ -129,6 +169,7 @@ interface AppState {
   pointer: [number, number];
   loading: LoadState | null;
   recent: RecentItem[];
+  viewSplit: 'none' | 'h' | 'v';
 }
 
 // ───────────────────────────── Small helpers ─────────────────────────────
@@ -169,6 +210,7 @@ function pickIdentity(info: PickedInfo | null): string {
   if (!info) return '';
   if (info.kind === 'face') return `${info.modelId}|face|${info.triangleIndex}`;
   if (info.kind === 'vertex') return `${info.modelId}|vertex|${info.vertexIndex}`;
+  if (info.kind === 'edge') return `${info.modelId}|edge|${info.edgeIndex}`;
   return `${info.modelId}|line|${info.segmentIndex}`;
 }
 
@@ -185,12 +227,14 @@ function samePoint(a: readonly number[], b: readonly number[]): boolean {
 function kindLabel(info: PickedInfo): string {
   if (info.kind === 'face') return '面片';
   if (info.kind === 'line') return '线段';
+  if (info.kind === 'edge') return '网格边';
   return info.standalonePoint ? '点元' : '顶点';
 }
 
 function indexLabel(info: PickedInfo): string {
   if (info.kind === 'face') return `#${info.faceIndex + 1}`;
   if (info.kind === 'line') return `#${info.segmentIndex + 1}`;
+  if (info.kind === 'edge') return `#${info.edgeIndex + 1}`;
   return `#${info.vertexIndex + 1}`;
 }
 
@@ -236,9 +280,8 @@ function timeAgo(when: number): string {
 
 class MeshViewApp {
   private readonly bridge: DesktopBridge | undefined = window.meshview;
-  private readonly camera = new OrbitCamera();
-  private readonly picker = new ScenePicker();
-  private renderer: MeshRenderer | null = null;
+  private readonly panes: ViewPane[] = [];
+  private activePaneIndex = 0;
   private menus: MenuController | null = null;
   private resizeObserver: ResizeObserver | null = null;
 
@@ -261,6 +304,7 @@ class MeshViewApp {
     pointer: [0, 0],
     loading: null,
     recent: [],
+    viewSplit: 'none',
   };
 
   private readonly expanded = new Set<string>();
@@ -276,6 +320,10 @@ class MeshViewApp {
   private readonly bvhBuilding = new Set<string>();
   private readonly bvhWorkers = new Map<string, Worker>();
   private readonly bvhNodes = new Map<string, number>();
+  private readonly bvhData = new Map<string, BVHData>();
+  private readonly edgeWorkers = new Map<string, Worker>();
+  private readonly edgeData = new Map<string, EdgeTopologyData>();
+  private edgeRequestSeq = 0;
   private readonly pendingHoverTimer = { value: 0 };
   private dropDepth = 0;
   private lastDetailsKey = '';
@@ -283,25 +331,37 @@ class MeshViewApp {
   private bvhPending = false;
   private pointerDownOnCanvas = false;
 
+  private get view(): ViewPane {
+    const pane = this.panes[this.activePaneIndex];
+    if (!pane) throw new Error('视口尚未初始化');
+    return pane;
+  }
+
+  private get camera(): OrbitCamera {
+    return this.view.camera;
+  }
+
+  private get picker(): ScenePicker {
+    return this.view.picker;
+  }
+
+  private get renderer(): MeshRenderer | null {
+    return this.panes[this.activePaneIndex]?.renderer ?? null;
+  }
+
   async start(): Promise<void> {
     this.initStaticIcons();
     this.loadPrefs();
     this.loadRecent();
     this.applyPanelState();
     this.initSwatches();
-    $('hero-art').innerHTML = buildHeroArt();
     this.setupRenderer();
     this.bindUi();
-    this.bindViewport();
     this.menus = new MenuController($('menubar'), () => buildMenus(this.menuState()), (action) => {
       void this.runAction(action);
     });
     this.syncAllUi();
     this.handleResize();
-    this.bridge?.onOpenFilePath?.((filePath) => {
-      void this.openPath(filePath);
-    });
-
     window.addEventListener('resize', () => this.handleResize());
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver(() => this.handleResize());
@@ -345,6 +405,11 @@ class MeshViewApp {
         pointerInside: this.state.pointerInside,
         loading: this.state.loading,
         lastStats: this.lastStats,
+        viewSplit: this.state.viewSplit,
+        activePane: this.activePaneIndex,
+        paneCount: this.panes.length,
+        bvhBuilding: this.bvhBuilding.size,
+        edgeBuilding: this.edgeWorkers.size,
       }),
       getDebug: () => {
         const m = this.state.models[0];
@@ -358,7 +423,20 @@ class MeshViewApp {
             far: this.camera.far,
             aspect: this.camera.aspect,
             fovY: this.camera.fovY,
+            minDistance: this.camera.minDistance,
+            maxDistance: this.camera.maxDistance,
+            sceneCenter: [...this.camera.sceneCenter],
+            sceneRadius: this.camera.sceneRadius,
           },
+          cameras: this.panes.map((pane) => ({
+            index: pane.index,
+            target: [...pane.camera.target],
+            distance: pane.camera.distance,
+            yaw: pane.camera.yaw,
+            pitch: pane.camera.pitch,
+            width: pane.renderer.viewportWidth,
+            height: pane.renderer.viewportHeight,
+          })),
           unit: this.renderer?.sceneUnit,
           center: m ? [...m.mesh.center] : null,
           radius: m?.mesh.radius,
@@ -368,9 +446,14 @@ class MeshViewApp {
           renderer: this.renderer?.getRendererInfo() ?? null,
         };
       },
-      pickAtLocal: (x: number, y: number) => this.pickAt(x, y),
-      projectPoint: (p: [number, number, number]) =>
-        this.renderer ? this.camera.project(p, this.renderer.viewportWidth, this.renderer.viewportHeight) : null,
+      pickAtLocal: (x: number, y: number, paneIndex = this.activePaneIndex) => {
+        const pane = this.panes[paneIndex];
+        return pane ? this.pickAt(x, y, pane) : null;
+      },
+      projectPoint: (p: [number, number, number], paneIndex = this.activePaneIndex) => {
+        const pane = this.panes[paneIndex];
+        return pane ? pane.camera.project(p, pane.renderer.viewportWidth, pane.renderer.viewportHeight) : null;
+      },
     };
   }
 
@@ -482,23 +565,165 @@ class MeshViewApp {
     try {
       const canvas = $<HTMLCanvasElement>('viewport');
       const renderer = new MeshRenderer(canvas);
-      this.renderer = renderer;
-      const rect = $('viewport-wrap').getBoundingClientRect();
-      const w = Math.max(2, rect.width || 900);
-      const h = Math.max(2, rect.height || 600);
-      renderer.resize(w, h, window.devicePixelRatio || 1);
-      this.camera.setAspect(w / h);
-      this.camera.resetView([0, 0, 0], 1, w / h);
+      const pane = this.makePane(0, $('pane-primary'), canvas, renderer);
+      this.panes.push(pane);
+      this.activePaneIndex = 0;
+      this.bindPaneInput(pane);
+      this.resizePaneToDom(pane);
+      pane.camera.resetView([0, 0, 0], 1, this.paneAspect(pane));
       const info = renderer.getRendererInfo();
       const short = this.shortRendererName(info.renderer);
       $('status-renderer').textContent = short;
       $('status-renderer').title = `${info.renderer} · ${info.version}`;
-      $('gpu-chip').title = `WebGL 2 · ${info.renderer}`;
-      $('gpu-chip').innerHTML = `<span class="tb-chip-dot"></span>WebGL 2`;
     } catch (err) {
-      this.renderer = null;
       this.showFatal(err);
     }
+  }
+
+  private makePane(index: number, root: HTMLElement, canvas: HTMLCanvasElement, renderer: MeshRenderer): ViewPane {
+    const need = <T extends Element>(selector: string): T => {
+      const el = root.querySelector<T>(selector);
+      if (!el) throw new Error(`视图元素缺失: ${selector}`);
+      return el;
+    };
+    const pane: ViewPane = {
+      index,
+      root,
+      canvas,
+      renderer,
+      camera: new OrbitCamera(),
+      picker: new ScenePicker(),
+      lastStats: null,
+      axis: need<SVGSVGElement>('svg.axis-gizmo'),
+      crumb: need<HTMLElement>('.vp-crumb'),
+      viewLabel: need<HTMLElement>('[data-view-label]'),
+      statsChip: need<HTMLElement>('.vp-stats-chip'),
+      markerHover: need<HTMLElement>('.vp-marker.hover'),
+      markerLocked: need<HTMLElement>('.vp-marker.locked'),
+      markerLabel: need<HTMLElement>('.locked-label'),
+      presets: need<HTMLElement>('.view-presets'),
+    };
+    for (const model of this.state.models) {
+      pane.picker.registerModel(model);
+      const bvh = this.bvhData.get(model.id);
+      if (bvh) pane.picker.setBVH(model.id, bvh, model.mesh);
+      else if (this.bvhBuilding.has(model.id)) pane.picker.markBuilding(model.id);
+      const edges = this.edgeData.get(model.id);
+      if (edges) pane.picker.setEdgeTopology(model.id, edges);
+      else if (this.edgeWorkers.has(model.id)) pane.picker.markBuildingEdge(model.id);
+    }
+    return pane;
+  }
+
+  private paneAspect(pane: ViewPane): number {
+    return pane.renderer.viewportHeight > 0 ? pane.renderer.viewportWidth / pane.renderer.viewportHeight : 16 / 9;
+  }
+
+  private resizePaneToDom(pane: ViewPane): boolean {
+    const rect = pane.root.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) return false;
+    const changed = pane.renderer.resize(rect.width, rect.height, window.devicePixelRatio || 1);
+    pane.camera.setAspect(rect.width / rect.height);
+    pane.camera.updateClip();
+    return changed;
+  }
+
+  private updatePaneChrome(): void {
+    for (const pane of this.panes) {
+      pane.root.classList.toggle('active', pane.index === this.activePaneIndex);
+      pane.viewLabel.textContent = this.state.viewSplit === 'none' ? '透视' : `视图 ${pane.index + 1} · 透视`;
+    }
+    this.updateSceneHeader();
+  }
+
+  private setActivePane(index: number): void {
+    if (index === this.activePaneIndex || !this.panes[index] || !this.renderer) return;
+    this.activePaneIndex = index;
+    this.cancelPendingHover();
+    this.state.hover = null;
+    this.state.pointerInside = false;
+    this.lastStats = this.view.lastStats;
+    for (const pane of this.panes) pane.root.classList.toggle('active', pane.index === this.activePaneIndex);
+    this.updatePerfUi();
+    if (!this.state.locked) {
+      this.renderPickPanel();
+      this.updateStatusCoords();
+    }
+    this.updateMarkers();
+    this.scheduleRender();
+  }
+
+  private createSecondaryPane(): void {
+    if (this.panes[1]) return;
+    const grid = $('view-grid');
+    const root = document.createElement('div');
+    root.className = 'view-pane secondary';
+    root.id = 'pane-secondary';
+    root.dataset.pane = '1';
+    root.innerHTML = SECONDARY_PANE_HTML;
+    grid.appendChild(root);
+    const canvas = root.querySelector<HTMLCanvasElement>('canvas');
+    if (!canvas) throw new Error('无法创建第二个视口');
+    const renderer = new MeshRenderer(canvas);
+    const source = this.panes[this.activePaneIndex] ?? this.panes[0];
+    const pane = this.makePane(1, root, canvas, renderer);
+    pane.camera.copyFrom(source.camera);
+    this.panes.push(pane);
+    this.bindPaneInput(pane);
+    this.resizePaneToDom(pane);
+        this.cancelPendingHover();
+    this.state.hover = null;
+    this.state.pointerInside = false;
+  }
+
+  private removeSecondaryPane(): void {
+    const pane = this.panes[1];
+    if (!pane) return;
+    this.cancelPendingHover();
+    if (this.activePaneIndex === 1) {
+      this.activePaneIndex = 0;
+      this.state.hover = null;
+      this.state.pointerInside = false;
+    }
+    this.panes.splice(1, 1);
+    pane.root.remove();
+    try {
+      pane.renderer.dispose();
+    } catch {
+      /* context already gone */
+    }
+  }
+
+  private setViewSplit(mode: 'none' | 'h' | 'v'): void {
+    if (!this.panes.length) return;
+    const hadSplit = this.panes.length > 1;
+    if (mode === this.state.viewSplit && (mode !== 'none' || !hadSplit)) return;
+    this.state.viewSplit = mode;
+    const grid = $('view-grid');
+    grid.classList.toggle('split-h', mode === 'h');
+    grid.classList.toggle('split-v', mode === 'v');
+    grid.classList.toggle('split', mode !== 'none');
+    try {
+      if (mode === 'none' && hadSplit) this.removeSecondaryPane();
+      else if (mode !== 'none' && !hadSplit) this.createSecondaryPane();
+    } catch (err) {
+      this.state.viewSplit = 'none';
+      grid.classList.remove('split-h', 'split-v', 'split');
+      if (this.panes[1] && this.panes[1].root.id === 'pane-secondary') {
+        const broken = this.panes.pop();
+        broken?.root.remove();
+      }
+      this.showToast(`无法分割视图：${this.errorMessage(err)}`, 'error');
+      return;
+    }
+    this.updatePaneChrome();
+    this.lastStats = this.view.lastStats;
+    this.updatePerfUi();
+    this.handleResize();
+    this.updateMarkers();
+    if (!this.state.locked) this.renderPickPanel();
+    this.updateStatusCoords();
+    this.scheduleRender();
   }
 
   private shortRendererName(renderer: string): string {
@@ -577,10 +802,6 @@ class MeshViewApp {
     $('pick-modes').addEventListener('click', (e) => {
       const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-pick]');
       if (btn?.dataset.pick) this.setPickMode(btn.dataset.pick as PickMode);
-    });
-    $('view-presets').addEventListener('click', (e) => {
-      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-preset]');
-      if (btn?.dataset.preset) this.setViewPreset(btn.dataset.preset as ViewPreset);
     });
     $('model-swatches').addEventListener('click', (e) => {
       const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('.swatch');
@@ -745,23 +966,25 @@ class MeshViewApp {
       digits: s.digits,
       leftOpen: s.leftOpen,
       rightOpen: s.rightOpen,
+      viewSplit: s.viewSplit,
     };
   }
 
   // ───────────────────────────── Viewport camera / picking ─────────────────────────────
 
-  private bindViewport(): void {
-    const canvas = $<HTMLCanvasElement>('viewport');
-    const wrap = $('viewport-wrap');
+  private bindPaneInput(pane: ViewPane): void {
+    const canvas = pane.canvas;
+    const wrap = pane.root;
     const localPoint = (e: PointerEvent | WheelEvent | MouseEvent): [number, number] => {
       const rect = canvas.getBoundingClientRect();
       return [e.clientX - rect.left, e.clientY - rect.top];
     };
 
     canvas.addEventListener('pointerdown', (e) => {
-      if (!this.renderer) return;
+      if (!pane.renderer) return;
       if (e.button === 0 || e.button === 1 || e.button === 2) {
         e.preventDefault();
+        this.setActivePane(pane.index);
         canvas.focus({ preventScroll: true });
         const pan = e.button === 1 || e.button === 2 || (e.button === 0 && e.shiftKey);
         this.drag = {
@@ -773,6 +996,7 @@ class MeshViewApp {
           lastX: e.clientX,
           lastY: e.clientY,
           moved: false,
+          paneIndex: pane.index,
         };
         this.pointerDownOnCanvas = true;
         try {
@@ -785,10 +1009,11 @@ class MeshViewApp {
     });
 
     canvas.addEventListener('pointermove', (e) => {
-      if (!this.renderer) return;
+      if (!pane.renderer) return;
+      if (this.activePaneIndex !== pane.index) this.setActivePane(pane.index);
       const [x, y] = localPoint(e);
       this.state.pointer = [x, y];
-      this.state.pointerInside = x >= 0 && y >= 0 && x <= this.renderer.viewportWidth && y <= this.renderer.viewportHeight;
+      this.state.pointerInside = x >= 0 && y >= 0 && x <= pane.renderer.viewportWidth && y <= pane.renderer.viewportHeight;
       if (this.drag) {
         const d = this.drag;
         const total = Math.hypot(e.clientX - d.startX, e.clientY - d.startY);
@@ -804,10 +1029,10 @@ class MeshViewApp {
         d.lastX = e.clientX;
         d.lastY = e.clientY;
         if (d.moved) {
-          if (d.mode === 'orbit') this.camera.orbitBy(dx, dy);
-          else this.camera.panBy(dx, dy, this.renderer.viewportHeight);
-          this.camera.updateClip();
-          this.picker.invalidate();
+          if (d.mode === 'orbit') pane.camera.orbitBy(dx, dy);
+          else pane.camera.panBy(dx, dy, pane.renderer.viewportHeight);
+          pane.camera.updateClip();
+          pane.picker.invalidate();
           this.scheduleRender();
         }
         return;
@@ -824,24 +1049,25 @@ class MeshViewApp {
       const d = this.drag;
       if (!d) return;
       this.drag = null;
-      wrap.classList.remove('dragging');
+      pane.root.classList.remove('dragging');
       const [x, y] = localPoint(e);
       this.state.pointer = [x, y];
       if (d.moved) {
-        this.picker.invalidate();
+        pane.picker.invalidate();
         this.state.hover = null;
         this.scheduleRender();
         this.queueHoverPick();
         return;
       }
       if (d.button === 0) {
-        const info = this.pickAt(x, y);
+        const info = this.pickAt(x, y, pane);
         this.handleViewportSelection(info);
       }
     };
     canvas.addEventListener('pointerup', finishPointer);
     canvas.addEventListener('pointercancel', finishPointer);
     canvas.addEventListener('pointerenter', (e) => {
+      this.setActivePane(pane.index);
       this.state.pointerInside = true;
       const [x, y] = localPoint(e);
       this.state.pointer = [x, y];
@@ -849,6 +1075,7 @@ class MeshViewApp {
     });
     canvas.addEventListener('pointerleave', () => {
       if (this.drag) return;
+      if (this.activePaneIndex !== pane.index) return;
       this.state.pointerInside = false;
       this.state.hover = null;
       this.cancelPendingHover();
@@ -860,9 +1087,10 @@ class MeshViewApp {
     canvas.addEventListener(
       'wheel',
       (e) => {
-        if (!this.renderer) return;
+        if (!pane.renderer) return;
         e.preventDefault();
         if (!this.state.models.some((m) => m.visible)) return;
+        this.setActivePane(pane.index);
         const [x, y] = localPoint(e);
         this.state.pointer = [x, y];
         this.state.pointerInside = true;
@@ -871,11 +1099,11 @@ class MeshViewApp {
         const factor = Math.exp(Math.max(-240, Math.min(240, dy)) * speed);
         // Anchor the dolly on the real geometry under the cursor when available. This keeps
         // the picked layer under the pointer at any zoom depth and avoids target drift.
-        const anchorPick = this.pickAt(x, y);
-        if (anchorPick) this.camera.zoomTowardPoint(factor, anchorPick.point);
-        else this.camera.zoomBy(factor, 0, 0, false);
-        this.camera.updateClip();
-        this.picker.invalidate();
+        const anchorPick = this.pickAt(x, y, pane);
+        if (anchorPick) pane.camera.zoomTowardPoint(factor, anchorPick.point);
+        else pane.camera.zoomBy(factor, 0, 0, false);
+        pane.camera.updateClip();
+        pane.picker.invalidate();
         this.state.hover = null;
         this.updateMarkers();
         if (!this.state.locked) this.renderPickPanel();
@@ -885,15 +1113,21 @@ class MeshViewApp {
       },
       { passive: false },
     );
+    pane.presets.addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-preset]');
+      if (!btn?.dataset.preset) return;
+      this.setActivePane(pane.index);
+      this.setViewPreset(btn.dataset.preset as ViewPreset);
+    });
   }
 
-  private pickAt(x: number, y: number): PickedInfo | null {
-    if (!this.renderer || !this.state.models.some((m) => m.visible)) return null;
-    const res = this.picker.pick(
+  private pickAt(x: number, y: number, pane: ViewPane = this.view): PickedInfo | null {
+    if (!pane.renderer || !this.state.models.some((m) => m.visible)) return null;
+    const res = pane.picker.pick(
       this.state.models,
-      this.camera,
-      this.renderer.viewportWidth,
-      this.renderer.viewportHeight,
+      pane.camera,
+      pane.renderer.viewportWidth,
+      pane.renderer.viewportHeight,
       x,
       y,
       this.state.pickMode,
@@ -983,34 +1217,31 @@ class MeshViewApp {
   }
 
   private updateMarkers(): void {
-    if (!this.renderer) return;
-    const w = this.renderer.viewportWidth;
-    const h = this.renderer.viewportHeight;
     const locked = this.state.locked;
-    const lockEl = $('marker-locked');
-    const hoverEl = $('marker-hover');
-    let lockedVisible = false;
-    let hoverVisible = false;
-    if (locked) {
-      const modelVisible = this.state.models.some((m) => m.id === locked.modelId && m.visible);
-      if (modelVisible) {
-        const p = this.camera.project(locked.point, w, h);
+    const modelVisible = locked ? this.state.models.some((m) => m.id === locked.modelId && m.visible) : false;
+    for (const pane of this.panes) {
+      const w = pane.renderer.viewportWidth;
+      const h = pane.renderer.viewportHeight;
+      let lockedVisible = false;
+      let hoverVisible = false;
+      if (locked && modelVisible) {
+        const p = pane.camera.project(locked.point, w, h);
         if (p.onScreen && p.depth > 0) {
           lockedVisible = true;
-          lockEl.style.transform = `translate3d(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px, 0)`;
-          $('marker-label').textContent = `${shortKind(locked)} · 已锁定`;
+          pane.markerLocked.style.transform = `translate3d(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px, 0)`;
+          pane.markerLabel.textContent = `${shortKind(locked)} · 已锁定`;
         }
       }
-    }
-    if (!locked && this.state.hover && this.state.pointerInside && !this.drag) {
-      const p = this.camera.project(this.state.hover.point, w, h);
-      if (p.onScreen && p.depth > 0) {
-        hoverVisible = true;
-        hoverEl.style.transform = `translate3d(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px, 0)`;
+      if (pane.index === this.activePaneIndex && !locked && this.state.hover && this.state.pointerInside && !this.drag) {
+        const p = pane.camera.project(this.state.hover.point, w, h);
+        if (p.onScreen && p.depth > 0) {
+          hoverVisible = true;
+          pane.markerHover.style.transform = `translate3d(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px, 0)`;
+        }
       }
+      pane.markerLocked.hidden = !lockedVisible;
+      pane.markerHover.hidden = !hoverVisible;
     }
-    lockEl.hidden = !lockedVisible;
-    hoverEl.hidden = !hoverVisible;
   }
 
   private currentPick(): PickedInfo | null {
@@ -1043,12 +1274,18 @@ class MeshViewApp {
     const model = this.state.models.find((m) => m.id === info.modelId);
     const kindEl = $('pick-kind');
     kindEl.textContent = `${kindLabel(info)} ${indexLabel(info)}`;
-    kindEl.classList.toggle('warm', info.kind === 'line' || (info.kind === 'vertex' && info.standalonePoint));
+    kindEl.classList.toggle('warm', info.kind === 'line' || info.kind === 'edge' || (info.kind === 'vertex' && info.standalonePoint));
     $('pick-model').textContent = model?.name ?? '未知模型';
     $('pick-lock-badge').textContent = locked ? '已锁定' : '实时';
     $('pick-lock-badge').classList.toggle('locked', locked);
     $('pick-point-label').textContent =
-      info.kind === 'face' ? '面上拾取点 · 精确坐标' : info.kind === 'vertex' ? '顶点坐标' : '线上拾取点 · 精确坐标';
+      info.kind === 'face'
+        ? '面上拾取点 · 精确坐标'
+        : info.kind === 'vertex'
+          ? '顶点坐标'
+          : info.kind === 'edge'
+            ? '边上拾取点 · 精确坐标'
+            : '线上拾取点 · 精确坐标';
     $('pick-x').textContent = this.coordinateLabel(info.point[0]);
     $('pick-y').textContent = this.coordinateLabel(info.point[1]);
     $('pick-z').textContent = this.coordinateLabel(info.point[2]);
@@ -1081,11 +1318,18 @@ class MeshViewApp {
       sub.innerHTML =
         `<div class="sub-row"><span>类型</span><code>${info.standalonePoint ? '独立点元（OBJ p）' : '网格顶点（OBJ v）'}</code></div>` +
         `<div class="sub-row"><span>索引</span><code>OBJ 顶点 v${info.vertexIndex + 1}（0 基内部索引 ${info.vertexIndex}）</code></div>`;
-    } else {
+    } else if (info.kind === 'line') {
       sub.innerHTML =
         `<div class="sub-row"><span>端点</span><code>v${info.endpoints[0] + 1} ↔ v${info.endpoints[1] + 1}（OBJ 1 基索引）</code></div>` +
         `<div class="sub-row"><span>长度</span><code>${escapeHtml(formatSignedCompact(info.length, 6))}</code></div>` +
         `<div class="sub-row"><span>分段</span><code>OBJ 线段 #${info.segmentIndex + 1}</code></div>`;
+    } else {
+      const adjacent = info.adjacentFaces.length;
+      sub.innerHTML =
+        `<div class="sub-row"><span>端点</span><code>v${info.endpoints[0] + 1} ↔ v${info.endpoints[1] + 1}（OBJ 1 基索引）</code></div>` +
+        `<div class="sub-row"><span>长度</span><code>${escapeHtml(formatSignedCompact(info.length, 6))}</code></div>` +
+        `<div class="sub-row"><span>类型</span><code>${info.boundary ? '面片边界' : '面内三角剖分对角线'} · ${adjacent} 个邻接面片</code></div>` +
+        `<div class="sub-row"><span>邻接</span><code>${info.adjacentFaces.map((f) => `面 #${f.faceIndex + 1}（${f.polygonSize} 边）`).join(' · ') || '—'}</code></div>`;
     }
 
     const details = $<HTMLDetailsElement>('pick-vertex-details');
@@ -1105,6 +1349,23 @@ class MeshViewApp {
             })
             .join('');
         }
+      }
+    } else if (info.kind === 'edge') {
+      details.hidden = false;
+      $('pick-vertices-summary').textContent = `查看邻接面片信息（${info.adjacentFaces.length}）`;
+      const key = pickIdentity(info);
+      if (key !== this.lastDetailsKey) {
+        this.lastDetailsKey = key;
+        $('pick-vertices').innerHTML =
+          info.adjacentFaces
+            .map(
+              (f) =>
+                `<div class="edge-face-line"><div class="edge-face-head"><b>面 #${f.faceIndex + 1}</b><span>${f.polygonSize} 边形</span></div>` +
+                `<div class="edge-face-grid"><span>法向</span><code>${escapeHtml(this.formatNormalTriple(f.normal))}</code>` +
+                `<span>面积</span><code>${escapeHtml(formatSignedCompact(f.area, 6))}</code>` +
+                `<span>质心</span><code>${escapeHtml(this.formatTriple(f.centroid, digits))}</code></div></div>`,
+            )
+            .join('') || '<div class="details-note">该边没有邻接面片。</div>';
       }
     } else {
       details.hidden = true;
@@ -1206,9 +1467,6 @@ class MeshViewApp {
     $('btn-backlight').classList.toggle('active', s.backlight);
     $('sw-overlay').setAttribute('aria-checked', String(s.wireOverlay));
     $('sw-backlight').setAttribute('aria-checked', String(s.backlight));
-    $('lighting-hint').textContent = s.backlight
-      ? '按面法向着色，法向相反的面片自动获得背面补光，不会压成黑色。'
-      : '按面法向着色；背面补光已关闭，反向面片将明显变暗。';
     $<HTMLButtonElement>('btn-fit').disabled = !s.models.some((m) => m.visible);
     $<HTMLButtonElement>('btn-reset-view').disabled = !s.models.some((m) => m.visible);
   }
@@ -1285,11 +1543,11 @@ class MeshViewApp {
 
   private updateSceneHeader(): void {
     const active = this.state.models.find((m) => m.id === this.state.activeId) ?? null;
-    $('title-doc').textContent = active ? active.name : '空白工作区';
+    $('title-doc').textContent = active ? `${active.name} · ${this.panes.length > 1 ? '已分割视图' : '未命名工程'}` : '未命名工程';
     document.title = active ? `${active.name} — MeshView Studio` : 'MeshView Studio';
-    $('vp-crumb').textContent = active ? `场景 / 未命名工程 / ${active.name}` : '场景 / 空白工作区';
-    const total = this.state.models.reduce((sum, m) => sum + m.mesh.stats.triangles, 0);
-    $('left-summary').textContent = this.state.models.length ? `${this.state.models.length} 模型 · ${formatCount(total)} 三角面` : '尚无模型';
+    for (const pane of this.panes) {
+      pane.crumb.textContent = active ? `未命名工程 / ${active.name}` : '未命名工程';
+    }
   }
 
   private updateSceneStatus(): void {
@@ -1416,11 +1674,11 @@ class MeshViewApp {
     const clear = $('btn-clear-recent');
     clear.hidden = this.state.recent.length === 0;
     if (!this.bridge) {
-      list.innerHTML = '<div class="recent-empty">浏览器预览不保留本地路径；桌面应用会在这里保存最近打开的 OBJ，便于一键重新载入。</div>';
+      list.innerHTML = '<div class="recent-empty">暂无最近文件</div>';
       return;
     }
     if (this.state.recent.length === 0) {
-      list.innerHTML = '<div class="recent-empty">还没有最近记录。打开过的 OBJ 文件会出现在这里。</div>';
+      list.innerHTML = '<div class="recent-empty">暂无最近文件</div>';
       return;
     }
     list.innerHTML = this.state.recent
@@ -1558,14 +1816,14 @@ class MeshViewApp {
       if (this.state.locked?.modelId === id) this.state.locked = null;
       if (this.state.hover?.modelId === id) this.state.hover = null;
     }
-    this.picker.invalidate();
+    this.syncSceneBounds();
     this.refreshSceneUi();
     if (this.state.pointerInside) this.queueHoverPick();
   }
 
   private showAllModels(): void {
     for (const m of this.state.models) m.visible = true;
-    this.picker.invalidate();
+    this.syncSceneBounds();
     this.refreshSceneUi();
     if (this.state.pointerInside) this.queueHoverPick();
   }
@@ -1575,8 +1833,10 @@ class MeshViewApp {
     if (idx < 0) return;
     const [removed] = this.state.models.splice(idx, 1);
     this.expanded.delete(id);
-    this.picker.removeModel(id);
-    this.renderer?.disposeModel(id);
+    for (const pane of this.panes) {
+      pane.picker.removeModel(id);
+      pane.renderer.disposeModel(id);
+    }
     const bvhWorker = this.bvhWorkers.get(id);
     if (bvhWorker) {
       bvhWorker.terminate();
@@ -1584,6 +1844,13 @@ class MeshViewApp {
     }
     this.bvhBuilding.delete(id);
     this.bvhNodes.delete(id);
+    this.bvhData.delete(id);
+    const edgeWorker = this.edgeWorkers.get(id);
+    if (edgeWorker) {
+      edgeWorker.terminate();
+      this.edgeWorkers.delete(id);
+    }
+    this.edgeData.delete(id);
     if (this.state.locked?.modelId === id) this.state.locked = null;
     if (this.state.hover?.modelId === id) this.state.hover = null;
     if (this.state.activeId === id) {
@@ -1607,16 +1874,20 @@ class MeshViewApp {
 
   private afterSceneRemoval(): void {
     const b = this.visibleBounds();
-    if (b) {
-      this.camera.fit(b.center, b.radius, this.viewportAspect());
-    } else {
-      this.camera.resetView([0, 0, 0], 1, this.viewportAspect());
+    if (!b) {
       this.state.locked = null;
       this.state.hover = null;
       this.state.pointerInside = false;
     }
-    this.camera.updateClip();
-    this.picker.invalidate();
+    for (const pane of this.panes) {
+      const aspect = this.paneAspect(pane);
+      if (b) pane.camera.fit(b.center, b.radius, aspect);
+      else pane.camera.resetView([0, 0, 0], 1, aspect);
+      pane.camera.updateClip();
+      pane.picker.invalidate();
+      pane.lastStats = null;
+    }
+    this.lastStats = null;
     this.refreshSceneUi();
     this.lastDetailsKey = '';
   }
@@ -1644,6 +1915,15 @@ class MeshViewApp {
     let radius = Math.hypot(halfExtent(min[0], max[0]), halfExtent(min[1], max[1]), halfExtent(min[2], max[2]));
     if (!Number.isFinite(radius) || radius === 0) radius = Math.max(...visible.map((m) => m.mesh.radius), 0.5);
     return { center, radius };
+  }
+
+  private syncSceneBounds(): void {
+    const b = this.visibleBounds();
+    for (const pane of this.panes) {
+      if (b) pane.camera.setSceneBounds(b.center, b.radius);
+      else pane.camera.setSceneBounds([0, 0, 0], 1);
+      pane.picker.invalidate();
+    }
   }
 
   private fitScene(): void {
@@ -1705,6 +1985,14 @@ class MeshViewApp {
     if (s.locked) {
       if (s.locked.kind === 'face') selection = { modelId: s.locked.modelId, kind: 'face', faceIndex: s.locked.faceIndex };
       else if (s.locked.kind === 'line') selection = { modelId: s.locked.modelId, kind: 'line', segmentIndex: s.locked.segmentIndex };
+      else if (s.locked.kind === 'edge') {
+        selection = {
+          modelId: s.locked.modelId,
+          kind: 'edge',
+          vertexA: s.locked.endpoints[0],
+          vertexB: s.locked.endpoints[1],
+        };
+      }
     }
     return {
       style: s.style,
@@ -1726,43 +2014,51 @@ class MeshViewApp {
   }
 
   private renderNow(): void {
-    if (!this.renderer) return;
+    if (this.panes.length === 0) return;
     try {
-      const stats = this.renderer.render(this.state.models, this.camera, this.renderSettings());
-      this.lastStats = stats;
-      this.updatePerfUi(stats);
+      const settings = this.renderSettings();
+      const hasVisible = this.state.models.some((m) => m.visible);
+      for (const pane of this.panes) {
+        const stats = pane.renderer.render(this.state.models, pane.camera, settings);
+        pane.lastStats = stats;
+        pane.statsChip.hidden = !hasVisible;
+        if (hasVisible) {
+          pane.statsChip.textContent = `${formatCount(stats.triangles)} 三角面 · ${stats.drawCalls} 次绘制 · ${stats.renderMs.toFixed(1)} ms`;
+        }
+        renderAxisGizmo(pane.axis, pane.camera);
+      }
+      this.lastStats = this.view.lastStats;
+      this.updatePerfUi();
       this.updateMarkers();
-      renderAxisGizmo($<SVGSVGElement>('axis-gizmo'), this.camera);
     } catch (err) {
       console.error(err);
       this.showToast(`渲染失败：${this.errorMessage(err)}`, 'error', undefined, 6000);
     }
   }
 
-  private updatePerfUi(stats: RenderStats): void {
+  private updatePerfUi(): void {
+    const stats = this.view.lastStats;
+    if (!stats) {
+      $('status-perf').textContent = '— ms';
+      return;
+    }
     const drawMs = stats.renderMs;
     $('status-perf').textContent = `${drawMs < 10 ? drawMs.toFixed(2) : drawMs.toFixed(1)} ms · ${stats.drawCalls} 次绘制`;
-    const chip = $('vp-stats-chip');
-    if (this.state.models.some((m) => m.visible)) {
-      chip.hidden = false;
-      chip.textContent = `${formatCount(stats.triangles)} 三角面 · ${stats.drawCalls} 次绘制 · ${drawMs.toFixed(1)} ms`;
-    } else {
-      chip.hidden = true;
-    }
   }
 
   private handleResize(): void {
-    if (!this.renderer) return;
-    const wrap = $('viewport-wrap');
-    const rect = wrap.getBoundingClientRect();
-    if (rect.width < 2 || rect.height < 2) return;
-    const beforeW = this.renderer.viewportWidth;
-    const beforeH = this.renderer.viewportHeight;
-    const changed = this.renderer.resize(rect.width, rect.height, window.devicePixelRatio || 1);
-    this.camera.setAspect(rect.width / rect.height);
-    this.camera.updateClip();
-    if (changed && (Math.abs(beforeW - this.renderer.viewportWidth) > 0.5 || Math.abs(beforeH - this.renderer.viewportHeight) > 0.5)) {
-      this.picker.invalidate();
+    if (this.panes.length === 0) return;
+    let anyChanged = false;
+    for (const pane of this.panes) {
+      const beforeW = pane.renderer.viewportWidth;
+      const beforeH = pane.renderer.viewportHeight;
+      if (!this.resizePaneToDom(pane)) continue;
+      pane.picker.invalidate();
+      if (Math.abs(beforeW - pane.renderer.viewportWidth) > 0.5 || Math.abs(beforeH - pane.renderer.viewportHeight) > 0.5) {
+        anyChanged = true;
+      }
+    }
+    if (anyChanged) {
       this.state.hover = null;
       this.updateMarkers();
       if (!this.state.locked) this.renderPickPanel();
@@ -1988,15 +2284,22 @@ class MeshViewApp {
           this.state.activeId = id;
           this.state.hover = null;
           this.expanded.add(id);
-          this.picker.registerModel(model);
-          if (mesh.stats.triangles > 0) this.startBvhBuild(model);
+          for (const pane of this.panes) pane.picker.registerModel(model);
+          if (mesh.stats.triangles > 0) {
+            this.startBvhBuild(model);
+            this.startEdgeBuild(model);
+          }
           const bounds = this.visibleBounds();
           if (bounds) {
-            if (!hadVisible) this.camera.resetView(bounds.center, bounds.radius, this.viewportAspect());
-            else this.camera.fit(bounds.center, bounds.radius, this.viewportAspect());
+            for (const pane of this.panes) {
+              if (!hadVisible) pane.camera.resetView(bounds.center, bounds.radius, this.paneAspect(pane));
+              else pane.camera.fit(bounds.center, bounds.radius, this.paneAspect(pane));
+            }
           }
-          this.camera.updateClip();
-          this.picker.invalidate();
+          for (const pane of this.panes) {
+            pane.camera.updateClip();
+            pane.picker.invalidate();
+          }
           this.lastDetailsKey = '';
           // Upload + first frame happen before we declare the load complete. This makes the
           // reported load time honest and avoids a hidden hitch after the progress card closes.
@@ -2039,13 +2342,13 @@ class MeshViewApp {
     const mesh = model.mesh;
     const requestId = ++this.bvhRequestSeq;
     this.bvhBuilding.add(model.id);
-    this.picker.markBuilding(model.id);
+    for (const pane of this.panes) pane.picker.markBuilding(model.id);
     this.updateBvhStatus();
     let worker: Worker;
     try {
       worker = new Worker(new URL('./workers/bvh.worker.ts', import.meta.url), { type: 'module' });
     } catch (err) {
-      this.picker.setBvhError(model.id, this.errorMessage(err));
+      for (const pane of this.panes) pane.picker.setBvhError(model.id, this.errorMessage(err));
       this.bvhBuilding.delete(model.id);
       this.updateBvhStatus();
       return;
@@ -2063,10 +2366,11 @@ class MeshViewApp {
       const alive = this.state.models.some((m) => m.id === model.id);
       if (alive) {
         if (msg.type === 'done') {
-          this.picker.setBVH(model.id, msg.data, mesh);
+          this.bvhData.set(model.id, msg.data);
+          for (const pane of this.panes) pane.picker.setBVH(model.id, msg.data, mesh);
           this.bvhNodes.set(model.id, msg.data.left.length);
         } else {
-          this.picker.setBvhError(model.id, msg.message);
+          for (const pane of this.panes) pane.picker.setBvhError(model.id, msg.message);
           console.warn('BVH build failed', msg.message);
         }
       }
@@ -2082,7 +2386,9 @@ class MeshViewApp {
       this.bvhWorkers.delete(model.id);
       this.bvhBuilding.delete(model.id);
       worker.terminate();
-      if (this.state.models.some((m) => m.id === model.id)) this.picker.setBvhError(model.id, event.message || 'worker error');
+      if (this.state.models.some((m) => m.id === model.id)) {
+        for (const pane of this.panes) pane.picker.setBvhError(model.id, event.message || 'worker error');
+      }
       this.updateBvhStatus();
     };
     try {
@@ -2096,8 +2402,64 @@ class MeshViewApp {
       this.bvhWorkers.delete(model.id);
       this.bvhBuilding.delete(model.id);
       worker.terminate();
-      this.picker.setBvhError(model.id, this.errorMessage(err));
+      for (const pane of this.panes) pane.picker.setBvhError(model.id, this.errorMessage(err));
       this.updateBvhStatus();
+    }
+  }
+
+  private startEdgeBuild(model: SceneModel): void {
+    const mesh = model.mesh;
+    if (mesh.stats.triangles === 0) return;
+    const requestId = ++this.edgeRequestSeq;
+    let worker: Worker;
+    try {
+      worker = new Worker(new URL('./workers/edge.worker.ts', import.meta.url), { type: 'module' });
+    } catch (err) {
+      for (const pane of this.panes) pane.picker.setEdgeError(model.id, this.errorMessage(err));
+      return;
+    }
+    this.edgeWorkers.set(model.id, worker);
+    worker.onmessage = (event: MessageEvent) => {
+      const msg = event.data as
+        | { type: 'done'; requestId: number; data: EdgeTopologyData; elapsed: number }
+        | { type: 'error'; requestId: number; message: string };
+      if (!msg || (msg.type !== 'done' && msg.type !== 'error')) return;
+      if (this.edgeWorkers.get(model.id) !== worker) return;
+      this.edgeWorkers.delete(model.id);
+      worker.terminate();
+      if (!this.state.models.some((m) => m.id === model.id)) return;
+      if (msg.type === 'done') {
+        this.edgeData.set(model.id, msg.data);
+        for (const pane of this.panes) pane.picker.setEdgeTopology(model.id, msg.data);
+      } else {
+        for (const pane of this.panes) pane.picker.setEdgeError(model.id, msg.message);
+        console.warn('Edge topology build failed', msg.message);
+      }
+      if (this.state.pointerInside && !this.drag && !this.state.locked) {
+        this.queueHoverPick();
+      }
+    };
+    worker.onerror = (event) => {
+      if (this.edgeWorkers.get(model.id) !== worker) return;
+      this.edgeWorkers.delete(model.id);
+      worker.terminate();
+      if (this.state.models.some((m) => m.id === model.id)) {
+        for (const pane of this.panes) pane.picker.setEdgeError(model.id, event.message || 'worker error');
+      }
+    };
+    try {
+      const triangleIndices = mesh.triangleIndices.slice();
+      const triangleFace = mesh.triangleFace.slice();
+      const polygonOffsets = mesh.polygonOffsets.slice();
+      const polygonVertices = mesh.polygonVertices.slice();
+      worker.postMessage(
+        { type: 'build', requestId, vertexCount: mesh.stats.vertices, triangleIndices, triangleFace, polygonOffsets, polygonVertices },
+        [triangleIndices.buffer, triangleFace.buffer, polygonOffsets.buffer, polygonVertices.buffer],
+      );
+    } catch (err) {
+      this.edgeWorkers.delete(model.id);
+      worker.terminate();
+      for (const pane of this.panes) pane.picker.setEdgeError(model.id, this.errorMessage(err));
     }
   }
 
@@ -2123,6 +2485,11 @@ class MeshViewApp {
     if (this.menus?.isOpen) return; // MenuController handles Escape in capture phase.
     const ctrl = e.ctrlKey || e.metaKey;
     const key = e.key.toLowerCase();
+    if (ctrl && key === 'n') {
+      e.preventDefault();
+      void this.newProjectWindow();
+      return;
+    }
     if (ctrl && key === 'o') {
       e.preventDefault();
       void this.openFileDialog();
@@ -2171,6 +2538,11 @@ class MeshViewApp {
   }
 
   private async runAction(action: string): Promise<void> {
+    if (action === 'newProject') return this.newProjectWindow();
+    if (action.startsWith('split:')) {
+      this.setViewSplit(action.slice(6) as 'none' | 'h' | 'v');
+      return;
+    }
     if (action === 'open') return this.openFileDialog();
     if (action === 'loadSample') return this.loadSample();
     if (action === 'screenshot') return this.saveScreenshot();
@@ -2211,6 +2583,19 @@ class MeshViewApp {
     if (action === 'showAbout') return this.showAbout();
     if (action === 'showRenderInfo') return this.showRenderInfo();
     if (action === 'showPrecisionInfo') return this.showPrecisionInfo();
+  }
+
+  private async newProjectWindow(): Promise<void> {
+    if (this.bridge) {
+      try {
+        await this.bridge.newProjectWindow();
+      } catch (err) {
+        this.showToast(`无法新建工程窗口：${this.errorMessage(err)}`, 'error');
+      }
+      return;
+    }
+    const opened = window.open(location.href, '_blank');
+    if (!opened) this.showToast('浏览器阻止了新窗口，请允许本站弹出窗口。', 'info');
   }
 
   private errorMessage(err: unknown): string {
@@ -2273,11 +2658,23 @@ class MeshViewApp {
       lines.push(`OBJ 顶点索引(1基): ${info.vertexIndex + 1}`);
       lines.push(`类型: ${info.standalonePoint ? '独立点元 (OBJ p)' : '网格顶点 (OBJ v)'}`);
       lines.push(`坐标: ${info.point.map((v) => fixedCoordinate(v, d)).join(', ')}`);
-    } else {
+    } else if (info.kind === 'line') {
       lines.push(`OBJ 线段索引(1基): ${info.segmentIndex + 1}`);
       lines.push(`端点(1基): v${info.endpoints[0] + 1} ↔ v${info.endpoints[1] + 1}`);
       lines.push(`线上点坐标: ${info.point.map((v) => fixedCoordinate(v, d)).join(', ')}`);
       lines.push(`长度: ${formatSignedCompact(info.length, 8).replace(/−/g, '-')}`);
+    } else {
+      lines.push(`网格边索引(1基): ${info.edgeIndex + 1}`);
+      lines.push(`类型: ${info.boundary ? '原 OBJ 多边形边界边' : '多边形内三角剖分对角线'}`);
+      lines.push(`端点(1基): v${info.endpoints[0] + 1} ↔ v${info.endpoints[1] + 1}`);
+      lines.push(`边上点坐标: ${info.point.map((v) => fixedCoordinate(v, d)).join(', ')}`);
+      lines.push(`长度: ${formatSignedCompact(info.length, 8).replace(/−/g, '-')}`);
+      lines.push(`邻接面片数: ${info.adjacentFaces.length}`);
+      for (const f of info.adjacentFaces) {
+        lines.push(`  面 #${f.faceIndex + 1}: ${f.polygonSize} 边形, 面积 ${formatSignedCompact(f.area, 8).replace(/−/g, '-')}`);
+        lines.push(`    法向: ${f.normal.map((v) => formatNormal(v).replace(/−/g, '-')).join(', ')}`);
+        lines.push(`    质心: ${f.centroid.map((v) => fixedCoordinate(v, d)).join(', ')}`);
+      }
     }
     return lines;
   }
@@ -2288,7 +2685,7 @@ class MeshViewApp {
       this.showToast('当前没有可复制的拾取详情。', 'info');
       return;
     }
-    await this.copyText(this.detailLines(info).join('\n'), '已复制完整拾取详情（含面顶点坐标）');
+    await this.copyText(this.detailLines(info).join('\n'), '已复制完整拾取详情');
   }
 
   // ───────────────────────────── Screenshot ─────────────────────────────
@@ -2300,7 +2697,7 @@ class MeshViewApp {
     }
     try {
       this.renderNow();
-      const canvas = $<HTMLCanvasElement>('viewport');
+      const canvas = this.view.canvas;
       const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
       if (!blob) throw new Error('无法生成 PNG 数据');
       const active = this.state.models.find((m) => m.id === this.state.activeId);
@@ -2384,6 +2781,7 @@ class MeshViewApp {
       `<div class="modal-eyebrow">KEYBOARD REFERENCE</div><h2 id="modal-title">快捷键一览</h2>` +
         `<p class="modal-lead">这些快捷键与 MeshLab 的常用手势保持一致，并针对高精度连续查看做了补充。</p>` +
         `<div class="shortcut-grid">` +
+        row(['Ctrl', 'N'], '新建工程窗口') +
         row(['Ctrl', 'O'], '打开 OBJ 文件') +
         row(['Ctrl', 'Shift', 'S'], '导出当前视图 PNG') +
         row(['F'], '适应窗口（全部可见模型）') +
@@ -2397,11 +2795,11 @@ class MeshViewApp {
         row(['Esc'], '解除拾取锁定 / 关闭菜单') +
         row(['Ctrl', 'C'], '复制当前拾取点坐标') +
         row(['+ / −'], '以视图中心缩放') +
-        row(['Shift', '滚轮'], '快速深度缩放，直达 1e−8 薄层') +
+        row(['Shift', '滚轮'], '快速深度缩放') +
         `<div class="shortcut-row"><span>左键拖动 / 单击</span><span class="keys"><kbd>旋转</kbd><kbd>锁定</kbd></span></div>` +
         `<div class="shortcut-row"><span>右键或中键拖动</span><span class="keys"><kbd>平移视图</kbd></span></div>` +
         `</div>` +
-        `<div class="modal-note"><b>操作提示：</b>滚轮以光标所在位置为锚点缩放；使用 Shift + 滚轮可将缩放倍率提升约 13 倍 / 刻度。将光标悬停在网格上即可实时读取坐标，单击后可在检查器内复制 JSON 风格的完整几何信息文本。</div>`,
+        `<div class="modal-note">滚轮以光标所在的网格表面点为锚点缩放；Shift + 滚轮加速。视图菜单可水平或垂直分割当前视图。</div>`,
     );
   }
 

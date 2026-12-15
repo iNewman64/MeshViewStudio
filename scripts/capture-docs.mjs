@@ -27,6 +27,8 @@ async function newFreshPage(context) {
     if (m.type() === 'error') errors.push(m.text());
   });
   await page.goto(server.url, { waitUntil: 'networkidle' });
+  await page.evaluate(() => localStorage.removeItem('meshview.prefs.v1'));
+  await page.reload({ waitUntil: 'networkidle' });
   await waitForSampleOrModel(page);
   return page;
 }
@@ -186,6 +188,73 @@ try {
     document.querySelector('.right-panel .panel-scroll').scrollTop = 150;
   });
   await shot(page, '10-precision-tetra.png');
+  await page.close();
+
+  // 11 · Mesh boundary edge with adjacent original faces
+  page = await newFreshPage(context);
+  await page.setInputFiles('#file-input', path.join(SAMPLES, 'torus-knot.obj'));
+  await waitForModelLoaded(page);
+  await waitForBvhReady(page);
+  await noToasts(page);
+  await page.locator('#pick-modes button[data-pick="line"]').click();
+  await page.waitForTimeout(160);
+  const boxE = await page.locator('#viewport').boundingBox();
+  let edge = null;
+  outerEdge: for (let ly = 140; ly <= 640; ly += 8) {
+    for (let lx = 160; lx <= 700; lx += 8) {
+      const info = await page.evaluate(([x, y]) => window.__meshview.pickAtLocal(x, y), [lx, ly]);
+      if (info && info.kind === 'edge' && info.boundary) {
+        edge = { lx, ly };
+        break outerEdge;
+      }
+    }
+  }
+  if (edge) {
+    await page.mouse.move(boxE.x + edge.lx, boxE.y + edge.ly);
+    await page.waitForFunction(() => window.__meshview.getState().hover?.kind === 'edge');
+    await page.mouse.click(boxE.x + edge.lx, boxE.y + edge.ly);
+    await page.waitForFunction(() => window.__meshview.getState().locked?.kind === 'edge');
+    await page.locator('#pick-vertex-details summary').click();
+    await page.waitForTimeout(240);
+    await page.evaluate(() => {
+      document.querySelector('.right-panel .panel-scroll').scrollTop = 238;
+    });
+    await shot(page, '11-edge-adjacent-faces.png');
+  } else {
+    errors.push('capture-docs: edge target not found');
+  }
+  await page.close();
+
+  // 12 / 13 · Horizontal and vertical split views
+  page = await newFreshPage(context);
+  await page.setInputFiles('#file-input', path.join(SAMPLES, 'torus-knot.obj'));
+  await waitForModelLoaded(page);
+  await waitForBvhReady(page);
+  await noToasts(page);
+  await page.locator('.menu-root[data-menu="view"] .menu-trigger').click();
+  await page.locator('.menu-item[data-action="split:h"]').click();
+  await page.waitForFunction(() => window.__meshview.getState().paneCount === 2);
+  await page.waitForTimeout(550);
+  await shot(page, '12-split-horizontal.png');
+  await page.locator('.menu-root[data-menu="view"] .menu-trigger').click();
+  await page.locator('.menu-item[data-action="split:v"]').click();
+  await page.waitForFunction(() => window.__meshview.getState().viewSplit === 'v');
+  await page.waitForTimeout(550);
+  await shot(page, '13-split-vertical.png');
+  await page.close();
+
+  // 14 / 15 · Reversed-winding triangle pair: backlight enabled then disabled
+  page = await newFreshPage(context);
+  await page.setInputFiles('#file-input', path.join(ROOT, 'tests', 'fixtures', 'backface-pair.obj'));
+  await waitForModelLoaded(page);
+  await waitForBvhReady(page);
+  await noToasts(page);
+  await page.locator('#view-presets button[data-preset="top"]').click();
+  await page.waitForTimeout(350);
+  await shot(page, '14-backlight-on.png');
+  await page.locator('#btn-backlight').click();
+  await page.waitForTimeout(300);
+  await shot(page, '15-backlight-off.png');
   await page.close();
   await context.close();
   if (errors.length) console.log('page errors:', errors);

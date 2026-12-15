@@ -221,6 +221,25 @@ function write(file, content) {
   return content.length;
 }
 
+function generateBackfacePair() {
+  return [
+    '# Two triangles at z = 0 viewed from +Z: left has CCW (+Z) winding, right is reversed.',
+    'o front-face',
+    'v -1.55 -0.80 0.0',
+    'v -0.25 -0.80 0.0',
+    'v -0.90  0.80 0.0',
+    'o back-face',
+    'v 0.25 -0.80 0.0',
+    'v 1.55 -0.80 0.0',
+    'v 0.90  0.80 0.0',
+    'g front-face',
+    'f 1 2 3',
+    'g back-face',
+    'f 4 6 5',
+    '',
+  ].join('\n');
+}
+
 const knot = generateTorusKnot();
 write(path.join(samplesDir, 'torus-knot.obj'), knot);
 const thin = generateThinSheets();
@@ -232,6 +251,7 @@ write(path.join(fixturesDir, 'mixed-primitives.obj'), mixed);
 const tetra = generatePrecisionTetra();
 write(path.join(samplesDir, 'precision-tetra.obj'), tetra);
 write(path.join(fixturesDir, 'precision-tetra.obj'), tetra);
+write(path.join(fixturesDir, 'backface-pair.obj'), generateBackfacePair());
 write(
   path.join(fixturesDir, 'edge-cases.obj'),
   [

@@ -1,6 +1,6 @@
 # MeshView Studio 架构说明
 
-版本 0.1.0 · 只读高精度查看版
+版本 0.2.0 · 只读高精度查看版
 
 ## 1. 设计目标
 
@@ -10,7 +10,7 @@ MeshView Studio 的第一版要在桌面端把三件事做扎实：
 2. **显示准确**：从 `1e+30` 到 `1e-30` 的几何数量级、`1e-8` 的超薄层间距、10 位小数坐标显示都不失真；GPU 画面与 CPU 拾取严格对齐。
 3. **便于演化**：解析、数据契约、拾取、相机、渲染、UI 与桌面壳解耦，编辑 / 处理菜单作为显式预留接口存在，不把“查看器”写死成最终形态。
 
-非目标（v0.1.0）：网格修改内核、贴图渲染、PLY / STL、多选、撤销栈与工程文件。
+非目标（v0.2.0）：网格修改内核、贴图渲染、PLY / STL、多选、撤销栈与工程文件。
 
 ## 2. 总览
 
@@ -67,7 +67,8 @@ flowchart LR
 | BVH Worker | `src/workers/bvh.worker.ts` | 在首帧之后异步构建 BVH；转移节点 / order 数组 |
 | UI 辅助 | `src/ui/{icons,hero,menus}.ts` | 图标；欢迎页二十面体与轴 gizmo；菜单模型 / 动态启用态 / 控制器 |
 | 样式 | `src/styles.css` | 标题栏 / 菜单 / 工具栏 / 三栏工作台 / 视口覆盖层 / 检查器 / 状态栏 / 响应式 / 浅色背景 |
-| 桌面壳 | `electron/main.cjs`、`electron/preload.cjs` | 窗口、`app://` 静态协议、IPC、文件读取 / 对话框、单实例、安全策略 |
+| 桌面壳 | `electron/main.cjs`、`electron/preload.cjs` | 多窗口、`app://` 静态协议、IPC、文件读取 / 对话框、安全策略 |
+| 边拓扑 | `src/geometry/edgeTopology.ts`、`src/workers/edge.worker.ts` | 唯一三角边去重、原多边形面片邻接 CSR、边界标记（v0.2） |
 
 ## 4. OBJ 解析
 
@@ -244,7 +245,10 @@ far    = D + max(fitPad, 12 * D)
 
 - 光照在视图空间：`L1=(-0.40,0.62,0.67)`、`L2=(0.66,-0.43,0.61)`（归一化后），半球环境光 + `wrap²` 补光。
 - `base = pow(modelColor, 2.2) * pow(vertexColor, 2.2)`，输出前 `pow(col, 1/2.2)`；对高光与边缘光做轻微 peak shoulder。
-- `gl_FrontFacing == false` 且“背面补光”开启时：以 `N=-N` 参与光照，再混合冷色背面项；关闭时乘 0.70，保持可辨但不至于纯黑。
+- `gl_FrontFacing == false` 表示两侧绕向相反，按「背面补光」开关分两种结果（v0.2）：
+  - 开启：使用反向面基色亮度 × 低照度冷色（`0.13 + 0.11·d2 + 0.06·hemi`）加极弱边光；明显较暗但保持轮廓可读，不再与正面同等亮度。
+  - 关闭：`base * 0.004 + (0.00020, 0.00028, 0.00042)`，反向面接近黑色，几乎融入背景。
+  - 正向面（`gl_FrontFacing == true`）完全不受该开关影响。Flat 与 Smooth 共用这段片元逻辑。
 - 平面样式的导数是屏幕空间几何法向，天然不受 OBJ 面绕向影响；光滑样式依赖网格拓扑平均法向，所以逆向面仍按反向法向参与双面光照。
 
 ### 7.2 线框边索引
@@ -292,8 +296,8 @@ far    = D + max(fitPad, 12 * D)
   - `dialog:savePng` → PNG 保存
   - `clipboard:write`
   - `app:getLaunchFile` / `app:getInfo`
-  - `app:open-file-path` 事件（第二实例传入 OBJ 时通知已运行窗口）
-- `requestSingleInstanceLock`：第二实例把 `.obj` 路径发送给首实例并聚焦窗口。
+  - `window:newProject`（v0.2）→ 新建独立 BrowserWindow，不继承当前窗口的任何未保存场景状态
+- **工程多开（v0.2）**：移除了 `requestSingleInstanceLock` 与 `second-instance` 路径。`windows` 集合保存所有 BrowserWindow；`launchFiles` 用 `webContents.id` 记录每个窗口尚未消费的启动 OBJ 路径。首次启动的 `process.argv` 只交给初始窗口；`Ctrl+N` 或菜单新建的窗口拿到空路径、独立渲染进程与 WebGL 上下文。对话框使用 `BrowserWindow.fromWebContents(event.sender)` 作为父窗口。`app:getLaunchFile` 读取一次即删除，避免新窗口重复打开初始文件。多次从系统启动本应用也会得到独立进程 / 工程（实测第二个进程能正常加载自己的窗口）。显示偏好与最近记录通过同一用户配置目录的 localStorage 在各窗口共享，模型 / 相机 / 拾取状态完全隔离。
 - 文件读取上限 2.6 GB，每个打开任务按顺序执行。
 - preload 仅暴露 `window.meshview`（`DesktopBridge`）；`webUtils.getPathForFile` 用于拖入文件的真实路径，失败时回退为 `file.name`（仍可解析显示，只是不写最近记录）。
 - 生产模式下 `Menu.setApplicationMenu(null)`，使用页面内菜单；不依赖 Chromium 原生菜单外观。
@@ -319,7 +323,7 @@ far    = D + max(fitPad, 12 * D)
 
 - 相机 `viewRotationParts` 矩阵 × 向量等于与 basis 的点积；`rayFromScreen` 原点在所有像素一致；`project` 与 `rayFromScreen` 互为逆；`zoomTowardPoint` 保持屏幕坐标不变。
 - E2E 在 1e-8 薄片上先验证俯视读 `z=1e-8`，再以内部像素为锚点连续 45 次滚轮（每档中途读光标处 `gl.readPixels` 与相机距离，镜头缩至 <1e-5 世界单位），断言无背景穿透、读数一直为上层，随后翻转到下方读 `z=0`。
-- E2E 的 57 项检查覆盖界面、菜单、文件树与 IO 反馈，避免“引擎对了但工作台不可用”。
+- E2E 的 85 项检查（v0.2.0）覆盖界面、菜单、文件树、IO 反馈以及新增的背面明暗、网格边拾取、极限缩放回归、视图分割与多窗口独立场景。
 
 ## 13. 扩展路线图
 
@@ -355,3 +359,49 @@ far    = D + max(fitPad, 12 * D)
 - 自研渲染器体量很小（GLSL 约 300 行、渲染器约 800 行 TS），无运行时依赖，启动快、调试透明。
 
 代价是需要自己维护 VAO / 着色器 / 均匀 / 坐标约定；上述单元测试和 E2E 正是为这些约定提供回归保护。
+
+## 16. v0.2.0 增量设计
+
+### 16.1 每个工程窗口 = 一个独立渲染进程
+
+`electron/main.cjs` 不再持有单个 `mainWindow` / `launchFile`。它维护 `windows: Set<BrowserWindow>` 与 `launchFiles: Map<webContents.id, string>`；每次 `createWindow(path?)` 都新建一个 `BrowserWindow`，把该窗口初始 OBJ 记录到映射中，并在关闭时清理。`File → 新建工程窗口` / `Ctrl+N` 调用 preload 的 `newProjectWindow()` → IPC `window:newProject` → `createWindow('')`；新窗口从空白 AppState 开始。对话框和 PNG 保存使用 `BrowserWindow.fromWebContents(event.sender)`，不再借用“主窗口”。没有单实例锁后，多个 Electron 进程也各自建窗口；显示偏好 / 最近记录是浏览器配置级共享数据，场景、相机、拾取与 WebGL 资源互不影响。
+
+### 16.2 同一窗口的多视口（分割）
+
+`MeshViewApp.panes: ViewPane[]` 代替了单个 camera / picker / renderer 字段。`ViewPane` 包含：独立的 DOM 根（`.view-pane`）、canvas、`MeshRenderer`（独立 WebGL2 上下文）、`OrbitCamera`、`ScenePicker`、当前 stats 与覆盖层引用（axis svg、crumb、stats chip、marker）。app 的 `camera / picker / renderer` getter 指向 `activePaneIndex` 对应的视口，因此既有的菜单 / 工具栏 / 快捷键全部只作用于活动视口；`activePaneIndex` 由 pointerenter / pointerdown 更新，并有细边框标识。渲染循环逐 pane 渲染同一模型列表与同一显示设置，但使用各自相机与 `SelectionOverlay`（全局锁定选择在两个视口都高亮）。
+
+`view-grid` 用 CSS Grid 排列两个 pane：`.split-h` 是两行（上下），`.split-v` 是两列（左右）。新 pane 复制创建时活动 pane 的相机（`OrbitCamera.copyFrom`），随后独立。`makePane` 会为新 picker 重新登记场景模型，并注入 app 持有的 `bvhData` / `edgeData` Map 的引用结果（BVHIndex 只包装同一份 typed array，不复制节点；每个视口只重建自己的屏幕桶）。workers 只启动一套；结果到达后通过 `for pane` 分发给全部 picker。`取消视图分割` 移除第二 pane DOM，释放其 WebGL 上下文；相机布局不写入偏好。激活第二视口后，F / R / 视图预设作用于它；两个视口都能面 / 点 / 边拾取，写入同一个工程全局的 locked / hover 状态。
+
+### 16.3 网格边索引与拾取
+
+`edgeTopology.ts` 从三角化边建立唯一无向边表：
+
+- 键 `minVertex * vertexCount + maxVertex` → edgeId（要求 V < 9000 万，避免超过安全整数）。
+- 邻接表用 `(face, next)` 链表去重后压成 CSR：`edgeFaceOffsets[E+1]`、`edgeFaces`。相邻三角片若来自同一原 OBJ 多边形（例如四边形的对角线）只记一个原面片。因此三角形流形边有 2 个邻接原面片；四边形对角线 1 个；开放边界 1 个；非流形边 >2 个。
+- 遍历原多边形角点，把属于原多边形边界的边标 `edgeBoundary=1`，其余（耳切对角线）为 0。
+- 整个构建在 `edge.worker.ts` 中并行执行；1,002,528 三角面模型的边邻接索引在首帧后与 BVH 并行完成，到两者都就绪的实测墙钟约 1.0 s。
+
+`ScenePicker.meshEdgePick` 用 `ScreenEdgeIndex`：投影每条唯一边，Liang–Barsky 裁到视口边缘，2D DDA 插入 32 px 网格；查询只检查光标附近的桶，按屏幕距离排序候选。对每个候选求三维最近点，使用模型 BVH 做遮挡测试（和顶点拾取相同的容差），通过后由 CSR 邻接表生成 `adjacentFaces`（面索引、边数、Newell 法向、质心、面积）。同一次拾取还会比较独立线段，返回屏幕距离最近者；`PickResult.pending` 在边邻接仍构建时提示。`line` 模式报告 `EdgePick { kind:'edge', edgeIndex, endpoints, boundary, adjacentFaces }`；UI 的 `.edge-face-line` 展示每个邻接面；`detailLines()` 复制文本也包含邻接面。`SelectionOverlay` 新增 `kind:'edge'`（vertexA/B），高亮动态 VBO 用两个顶点画边界。边拓扑就绪后会清空每个 picker 的屏幕桶，因为 CPU 索引与模型索引名称独立。
+
+### 16.4 多视口下的输入与状态
+
+`bindPaneInput(pane)` 为每个 pane 绑定 pointerdown/move/up、pointerenter/leave、wheel 与视角预设按钮。`setActivePane(index)` 切换活动 pane，清空旧 hover、取消 hover 计时器并更新边框、检查器与性能读数。拖动状态 `DragState.paneIndex` 与事件闭包绑定到发起 pane；缩放锚点仍先在该 pane 自己的相机 / picker 上做面 / 边拾取，再 `zoomTowardPoint`。`updateMarkers()` 在每个 pane 用各自相机投影全局 locked 点（两个视口都显示锁定图钉），hover 十字只在活动 pane 显示。`getDebug().cameras[]` 暴露每个 pane 的相机；`pickAtLocal(x, y, paneIndex)` 与 `projectPoint(p, paneIndex)` 可指定 pane。
+
+### 16.5 视图裁剪与缩放安全边界
+
+`OrbitCamera` 增加 `sceneCenter`，`fit()` / `setSceneBounds()` 同步设置；可见性改变时 app 调用 `syncSceneBounds()` 更新每个 pane 的相机（不重置视角）。`updateClip()` 以 `targetOffset = |target - sceneCenter|`：
+
+```
+nearPad = max(1.25R, targetOffset + 1.15R)
+farPad  = max(1.25R + targetOffset, 12D)
+near    = max(D - nearPad, 0.01D)
+far     = D + farPad
+```
+
+当枢轴偏离场景中心（缩放锚到表面点、或平移后）时，几何可能位于 `D - 2R` 甚至更近处；旧 `near = D - 1.25R` 会切掉它们。新公式按实际枢轴偏移留白，并在需要时把 near 放宽到 1% D，避免切出裂口。E2E 的离心轨道回归断言 `near <= 场景最近深度` 与 `far >= 场景最远深度`。
+
+另外，`minDistance = max(R*5e-6, 4*ULP(sceneCenter), 1e-300)`（并夹在 maxDistance/2 内）。此前的 `R*1e-10` 允许相机进入 float32 透视插值 / 深度 / 超三角光栅都失去精度的区域；在 precision-tetra 上 Shift+滚轮 20 档直达 `8.6e-10` 后，表面会出现大面积棋盘伪影，转动再缩回时会异常。硬件光栅在 `8.29e-7` 已经不出现棋盘，但 SwiftShader 软件光栅仍显示大片灰色背面；统一下限提高到 `5e-6R` 后，hardware 与 SwiftShader 在该模型上都停在约 `4.15e-6`，表面连续。薄片模型 45 档缩放到 `3.6e-6` 的深度验证保持通过（该模型下限约 `3.535e-6`）。
+
+### 16.6 界面精简
+
+移除的标识：`gpu-chip`、`.tips-section`、`.left-footer`、`.inspector-footnote`、`lighting-hint`、`.menubar-hint`、hero 插画与卖点标签。保留的 DOM ID 被测试锁定，例如 `#viewport` 仍指主 pane canvas。样式在 `src/styles.css` 末尾的 “Round 2” 区覆盖旧值：左栏 246 px、右栏 338 px；欢迎页为中性「打开 OBJ 网格」入口；检查器坐标 12.5 px、字段 11.5 px、类型 12 px；菜单注解和 redundant notes 移除，预留项只保留简短分组标题。`.welcome-icon` 用静态 cube 图标替换原 `buildHeroArt()`。界面没有新增框架或图标库依赖。

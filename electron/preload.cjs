@@ -16,9 +16,5 @@ contextBridge.exposeInMainWorld('meshview', {
     }
   },
   getAppInfo: () => ipcRenderer.invoke('app:getInfo'),
-  onOpenFilePath: (callback) => {
-    const listener = (_event, filePath) => callback(filePath);
-    ipcRenderer.on('app:open-file-path', listener);
-    return () => ipcRenderer.removeListener('app:open-file-path', listener);
-  },
+  newProjectWindow: () => ipcRenderer.invoke('window:newProject'),
 });

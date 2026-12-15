@@ -93,7 +93,27 @@ export interface LinePick {
   length: number;
 }
 
-export type PickedInfo = FacePick | VertexPick | LinePick;
+export interface AdjacentFaceInfo {
+  faceIndex: number;
+  polygonSize: number;
+  centroid: [number, number, number];
+  normal: [number, number, number];
+  area: number;
+}
+
+export interface EdgePick {
+  kind: 'edge';
+  modelId: string;
+  edgeIndex: number;
+  endpoints: [number, number];
+  point: [number, number, number];
+  length: number;
+  /** True for an original OBJ polygon boundary, false for a triangulation diagonal. */
+  boundary: boolean;
+  adjacentFaces: AdjacentFaceInfo[];
+}
+
+export type PickedInfo = FacePick | VertexPick | LinePick | EdgePick;
 
 export interface ColorPreset {
   name: string;
@@ -107,6 +127,16 @@ export interface BVHData {
   start: Int32Array;
   count: Int32Array;
   order: Uint32Array;
+}
+
+export interface EdgeTopologyData {
+  /** Unique triangulation edge endpoints: 2 vertex indices per edge. */
+  edgeVerts: Uint32Array;
+  /** CSR offsets into edgeFaces (unique adjacent original polygon faces per edge). */
+  edgeFaceOffsets: Uint32Array;
+  edgeFaces: Uint32Array;
+  /** 1 when the edge belongs to the boundary of an original OBJ polygon, 0 for a diagonal. */
+  edgeBoundary: Uint8Array;
 }
 
 export interface OpenFileEntry {
@@ -127,5 +157,6 @@ export interface DesktopBridge {
   writeClipboard(text: string): Promise<boolean>;
   getPathForFile(file: File): string;
   getAppInfo(): Promise<{ version: string; electron: string; chrome: string; node: string; platform: string }>;
-  onOpenFilePath?(callback: (path: string) => void): () => void;
+  /** Opens a fresh, independent project window. */
+  newProjectWindow(): Promise<boolean>;
 }

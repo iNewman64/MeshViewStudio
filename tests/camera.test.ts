@@ -104,4 +104,39 @@ describe('OrbitCamera', () => {
     expect(formatCoordinate(Number('1.23456789e-12'), 12)).toBe('0.000000000001');
     expect(formatCoordinate(-0, 10)).toBe('0.0000000000');
   });
+
+  it('clamps the minimum zoom distance above the coordinate ULP and the raster precision floor', () => {
+    const cam = new OrbitCamera();
+    cam.resetView([1e9, -1e9, 0], 0.707, 866 / 785);
+    expect(cam.minDistance).toBeGreaterThanOrEqual(0.707 * 5e-6);
+    expect(cam.minDistance).toBeGreaterThanOrEqual(Math.pow(2, Math.floor(Math.log2(1e9)) - 52) * 4 * 0.999);
+    // Repeated huge dolly-ins stop at the guard instead of entering the sub-ULP zone.
+    for (let i = 0; i < 40; i++) cam.zoomTowardPoint(0.2, [1e9 + 0.3, -1e9 + 0.2, 1e-8]);
+    expect(cam.distance).toBeGreaterThanOrEqual(cam.minDistance);
+    expect(cam.distance).toBeLessThan(1e-5);
+    expect(Number.isFinite(cam.near) && cam.near > 0).toBe(true);
+  });
+
+  it('expands near/far around an off-centre orbit pivot so the whole visible scene stays in the frustum', () => {
+    const cam = new OrbitCamera();
+    cam.fit([0, 0, 0], 1, 1);
+    cam.yaw = 0;
+    cam.pitch = 0;
+    cam.distance = 2;
+    cam.target = [1.8, 0, 0];
+    cam.updateClip();
+    // Camera looks along -X from (3.8,0,0). The scene bounding sphere around the origin
+    // spans depth [3.8-1, 3.8+1] = [2.8, 4.8] along forward. The old D - 1.25R near plane
+    // (0.75) cut a large hole in the mesh; the new pivot-aware margin must contain it.
+    expect(cam.near).toBeLessThanOrEqual(2.8 + 1e-9);
+    expect(cam.far).toBeGreaterThanOrEqual(4.8 - 1e-9);
+
+    // A centred fit still gets the tighter original near plane for depth resolution.
+    cam.target = [0, 0, 0];
+    cam.distance = 3.7;
+    cam.updateClip();
+    expect(cam.near).toBeCloseTo(3.7 - 1.25, 6);
+    expect(cam.near).toBeLessThanOrEqual(3.7 - 1);
+    expect(cam.far).toBeGreaterThanOrEqual(3.7 + 1);
+  });
 });
