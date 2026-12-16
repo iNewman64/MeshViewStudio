@@ -48,10 +48,9 @@ export function buildMenus(s: MenuState): Record<string, MenuEntry[]> {
   return {
     file: [
       item('新建工程窗口', 'newProject', { shortcut: 'Ctrl+N' }),
-      item('新建工程并打开 OBJ…', 'openObjNewProject'),
-      item('打开 OBJ…', 'open', { shortcut: 'Ctrl+O' }),
+      item('新建工程并打开模型…', 'openObjNewProject'),
+      item('打开模型…', 'open', { shortcut: 'Ctrl+O' }),
       item('重命名当前工程…', 'renameProject'),
-      item('载入示例模型', 'loadSample'),
       sep,
       item('导出 PNG…', 'screenshot', { shortcut: 'Ctrl+Shift+S', disabled: !s.hasModels }),
       sep,

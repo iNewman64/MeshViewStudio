@@ -57,8 +57,8 @@ try {
   await page.waitForTimeout(850);
   await shot(page, '01-welcome.png');
 
-  // 02 · Smooth sample
-  await page.locator('#btn-welcome-sample').click();
+  // 02 · Smooth model
+  await page.setInputFiles('#file-input', path.join(SAMPLES, 'torus-knot.obj'));
   await waitForModelLoaded(page);
   await waitForBvhReady(page);
   await noToasts(page);

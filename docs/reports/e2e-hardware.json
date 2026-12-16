@@ -1,104 +1,134 @@
 {
-  "generatedAt": "2026-12-16T03:32:53.124Z",
-  "passed": 119,
+  "generatedAt": "2026-12-16T07:10:20.630Z",
+  "passed": 137,
   "failed": 0,
-  "total": 119,
+  "total": 137,
   "pageErrors": [],
   "consoleErrors": [],
   "results": [
     {
-      "section": "欢迎页、示例载入与拾取",
+      "section": "欢迎页、模型载入与拾取",
       "name": "欢迎页显示",
       "ok": true,
       "detail": ""
     },
     {
-      "section": "欢迎页、示例载入与拾取",
+      "section": "欢迎页、模型载入与拾取",
       "name": "欢迎页文案精简、无装饰性标签",
       "ok": true,
       "detail": ""
     },
     {
-      "section": "欢迎页、示例载入与拾取",
+      "section": "欢迎页、模型载入与拾取",
       "name": "移除顶部 WebGL 2 徽标、操作速览、精度脚注等冗余区块",
       "ok": true,
       "detail": ""
     },
     {
-      "section": "欢迎页、示例载入与拾取",
+      "section": "欢迎页、模型载入与拾取",
       "name": "WebGL 2 初始化成功",
       "ok": true,
       "detail": ""
     },
     {
-      "section": "欢迎页、示例载入与拾取",
+      "section": "欢迎页、模型载入与拾取",
       "name": "渲染器信息存在",
       "ok": true,
       "detail": ""
     },
     {
-      "section": "欢迎页、示例载入与拾取",
-      "name": "示例模型载入",
+      "section": "欢迎页、模型载入与拾取",
+      "name": "无效的「载入示例」入口已删除（欢迎页与文件菜单）",
       "ok": true,
       "detail": ""
     },
     {
-      "section": "欢迎页、示例载入与拾取",
+      "section": "欢迎页、模型载入与拾取",
+      "name": "模型文件载入",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "欢迎页、模型载入与拾取",
       "name": "默认光滑样式",
       "ok": true,
       "detail": ""
     },
     {
-      "section": "欢迎页、示例载入与拾取",
+      "section": "欢迎页、模型载入与拾取",
+      "name": "检查器底部载入耗时 / 文件大小行已删除",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "欢迎页、模型载入与拾取",
+      "name": "界面可见文字与提示不再出现 OBJ，改为通用的模型 / 网格模型",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "欢迎页、模型载入与拾取",
       "name": "悬停拾取到四边面",
       "ok": true,
       "detail": ""
     },
     {
-      "section": "欢迎页、示例载入与拾取",
+      "section": "欢迎页、模型载入与拾取",
       "name": "坐标默认 10 位小数",
       "ok": true,
       "detail": ""
     },
     {
-      "section": "欢迎页、示例载入与拾取",
+      "section": "欢迎页、模型载入与拾取",
       "name": "拾取信息文字层级已放大",
       "ok": true,
       "detail": ""
     },
     {
-      "section": "欢迎页、示例载入与拾取",
+      "section": "欢迎页、模型载入与拾取",
       "name": "检查器显示法向/质心/面积/拓扑",
       "ok": true,
       "detail": ""
     },
     {
-      "section": "欢迎页、示例载入与拾取",
+      "section": "欢迎页、模型载入与拾取",
       "name": "单击锁定面片",
       "ok": true,
       "detail": ""
     },
     {
-      "section": "欢迎页、示例载入与拾取",
+      "section": "欢迎页、模型载入与拾取",
       "name": "锁定标记可见",
       "ok": true,
       "detail": ""
     },
     {
-      "section": "欢迎页、示例载入与拾取",
+      "section": "欢迎页、模型载入与拾取",
       "name": "锁定状态徽标",
       "ok": true,
       "detail": ""
     },
     {
-      "section": "欢迎页、示例载入与拾取",
+      "section": "欢迎页、模型载入与拾取",
       "name": "复制拾取坐标",
       "ok": true,
       "detail": ""
     },
     {
-      "section": "欢迎页、示例载入与拾取",
+      "section": "欢迎页、模型载入与拾取",
       "name": "Esc 解除锁定",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "欢迎页、模型载入与拾取",
+      "name": "锁定拾取后鼠标右键单击解除锁定",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "欢迎页、模型载入与拾取",
+      "name": "右键拖动仍为平移且不会解除锁定",
       "ok": true,
       "detail": ""
     },
@@ -199,79 +229,79 @@
       "detail": ""
     },
     {
-      "section": "混合 OBJ：凹多边形、线段、点元与树",
-      "name": "混合 OBJ 模型载入",
+      "section": "混合模型：凹多边形、线段、点元与树",
+      "name": "混合模型载入",
       "ok": true,
       "detail": ""
     },
     {
-      "section": "混合 OBJ：凹多边形、线段、点元与树",
+      "section": "混合模型：凹多边形、线段、点元与树",
       "name": "混合图元统计",
       "ok": true,
       "detail": ""
     },
     {
-      "section": "混合 OBJ：凹多边形、线段、点元与树",
+      "section": "混合模型：凹多边形、线段、点元与树",
       "name": "文件树包含文件/图元分组/对象/材质",
       "ok": true,
       "detail": ""
     },
     {
-      "section": "混合 OBJ：凹多边形、线段、点元与树",
+      "section": "混合模型：凹多边形、线段、点元与树",
       "name": "命中凹 8 边形",
       "ok": true,
       "detail": ""
     },
     {
-      "section": "混合 OBJ：凹多边形、线段、点元与树",
+      "section": "混合模型：凹多边形、线段、点元与树",
       "name": "单击锁定凹多边形",
       "ok": true,
       "detail": ""
     },
     {
-      "section": "混合 OBJ：凹多边形、线段、点元与树",
+      "section": "混合模型：凹多边形、线段、点元与树",
       "name": "面顶点坐标明细 8 行",
       "ok": true,
       "detail": ""
     },
     {
-      "section": "混合 OBJ：凹多边形、线段、点元与树",
+      "section": "混合模型：凹多边形、线段、点元与树",
       "name": "凹多边形面积正确",
       "ok": true,
       "detail": ""
     },
     {
-      "section": "混合 OBJ：凹多边形、线段、点元与树",
+      "section": "混合模型：凹多边形、线段、点元与树",
       "name": "展开面顶点坐标",
       "ok": true,
       "detail": ""
     },
     {
-      "section": "混合 OBJ：凹多边形、线段、点元与树",
+      "section": "混合模型：凹多边形、线段、点元与树",
       "name": "线段拾取可用",
       "ok": true,
       "detail": ""
     },
     {
-      "section": "混合 OBJ：凹多边形、线段、点元与树",
+      "section": "混合模型：凹多边形、线段、点元与树",
       "name": "锁定线段并显示端点/长度",
       "ok": true,
       "detail": ""
     },
     {
-      "section": "混合 OBJ：凹多边形、线段、点元与树",
+      "section": "混合模型：凹多边形、线段、点元与树",
       "name": "顶点 / 点元拾取可用",
       "ok": true,
       "detail": ""
     },
     {
-      "section": "混合 OBJ：凹多边形、线段、点元与树",
+      "section": "混合模型：凹多边形、线段、点元与树",
       "name": "拾取点元读数有效",
       "ok": true,
       "detail": ""
     },
     {
-      "section": "混合 OBJ：凹多边形、线段、点元与树",
+      "section": "混合模型：凹多边形、线段、点元与树",
       "name": "多文件场景与文件树",
       "ok": true,
       "detail": ""
@@ -602,13 +632,13 @@
     },
     {
       "section": "工作区 / 工程树：新窗口、重命名、添加与折叠",
-      "name": "工作区行（新工程窗口）与工程行（添加 OBJ）职责分开",
+      "name": "工作区行（新工程窗口）与工程行（添加模型）职责分开",
       "ok": true,
       "detail": ""
     },
     {
       "section": "工作区 / 工程树：新窗口、重命名、添加与折叠",
-      "name": "工程行的 + 将 OBJ 加入当前工程，在原视口打开",
+      "name": "工程行的 + 将模型加入当前工程，在原视口打开",
       "ok": true,
       "detail": ""
     },
@@ -638,7 +668,7 @@
     },
     {
       "section": "工作区 / 工程树：新窗口、重命名、添加与折叠",
-      "name": "工作区行的 + 在平台内新建工程窗口并打开所选 OBJ，原视口模型不变",
+      "name": "工作区行的 + 在平台内新建工程窗口并打开所选模型，原视口模型不变",
       "ok": true,
       "detail": ""
     },
@@ -709,13 +739,91 @@
       "detail": ""
     },
     {
-      "section": "分割视图：按视口独立显隐 / 样式 / 背景 / 投影",
+      "section": "自定义 RGB 色卡：模型颜色与视口背景",
+      "name": "模型颜色取色窗口：色域 / 色相条 / 新旧预览 / RGB / HEX / 色卡",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "自定义 RGB 色卡：模型颜色与视口背景",
+      "name": "RGB 输入实时同步预览与 HEX",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "自定义 RGB 色卡：模型颜色与视口背景",
+      "name": "色卡可一键选用",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "自定义 RGB 色卡：模型颜色与视口背景",
+      "name": "拖动色相条与饱和度 / 明度区取色，RGB 字段保持一致",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "自定义 RGB 色卡：模型颜色与视口背景",
+      "name": "HEX 输入同步 RGB 与预览",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "自定义 RGB 色卡：模型颜色与视口背景",
+      "name": "确定后应用自定义 RGB 模型颜色并选中自定义色块",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "自定义 RGB 色卡：模型颜色与视口背景",
+      "name": "取消取色不会改动模型颜色",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "自定义 RGB 色卡：模型颜色与视口背景",
+      "name": "背景取色入口打开 RGB 色卡窗口并关闭背景浮层",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "自定义 RGB 色卡：模型颜色与视口背景",
+      "name": "背景 RGB 输入换算为 HEX",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "自定义 RGB 色卡：模型颜色与视口背景",
+      "name": "确定后应用自定义 RGB 视口背景，浅色对比与自定义色块生效",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "自定义 RGB 色卡：模型颜色与视口背景",
+      "name": "输入框聚焦时 Esc 仍可取消取色并保留原背景",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "文件树：完整文件名提示与文字不越界",
+      "name": "悬停模型节点只显示完整文件名，不再显示“单击选择…”提示",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "文件树：完整文件名提示与文字不越界",
+      "name": "窄侧栏下文件树与详情文字不越出节点边框（省略号收束）",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "文件树：完整文件名提示与文字不越界",
       "name": "全流程无页面异常",
       "ok": true,
       "detail": ""
     },
     {
-      "section": "分割视图：按视口独立显隐 / 样式 / 背景 / 投影",
+      "section": "文件树：完整文件名提示与文字不越界",
       "name": "浏览器控制台无错误",
       "ok": true,
       "detail": ""

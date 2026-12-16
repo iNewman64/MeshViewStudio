@@ -191,11 +191,11 @@ function registerIpc() {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win) return [];
     const result = await dialog.showOpenDialog(win, {
-      title: '打开 OBJ 网格',
+      title: '打开模型',
       buttonLabel: '打开',
       properties: ['openFile', 'multiSelections'],
       filters: [
-        { name: 'Wavefront OBJ (*.obj)', extensions: ['obj'] },
+        { name: '网格模型 (*.obj)', extensions: ['obj'] },
         { name: '所有文件', extensions: ['*'] },
       ],
     });
@@ -247,11 +247,11 @@ function registerIpc() {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win) return [];
     const result = await dialog.showOpenDialog(win, {
-      title: '新建工程 — 选择 OBJ 网格',
+      title: '新建工程 — 选择模型',
       buttonLabel: '在新工程窗口打开',
       properties: ['openFile', 'multiSelections'],
       filters: [
-        { name: 'Wavefront OBJ (*.obj)', extensions: ['obj'] },
+        { name: '网格模型 (*.obj)', extensions: ['obj'] },
         { name: '所有文件', extensions: ['*'] },
       ],
     });

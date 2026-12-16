@@ -1,5 +1,5 @@
 // End-to-end acceptance test against the built web bundle in headless Chrome.
-// Covers OBJ primitives, styles, picking, locking, menus, background, 1e-8 sheets and
+// Covers mesh primitives, styles, picking, locking, menus, background, 1e-8 sheets and
 // 10-decimal precision. Run `npm run build` then `npm run test:e2e`.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -88,14 +88,14 @@ try {
     permissions: ['clipboard-read', 'clipboard-write'],
   });
 
-  // ── 1. Welcome + sample load + normal picking ─────────────────────────────
-  section('欢迎页、示例载入与拾取');
+  // ── 1. Welcome + model load + normal picking ──────────────────────────────
+  section('欢迎页、模型载入与拾取');
   let page = await freshPage(context);
   check('欢迎页显示', await page.locator('#welcome').isVisible());
   const welcomeCopy = await page.locator('#welcome').innerText();
   check(
     '欢迎页文案精简、无装饰性标签',
-    !/每一处细节|PRECISION MESH|Float64|GPU 局部原点/.test(welcomeCopy) && welcomeCopy.includes('打开 OBJ') && welcomeCopy.length < 110,
+    !/每一处细节|PRECISION MESH|Float64|GPU 局部原点/.test(welcomeCopy) && welcomeCopy.includes('打开网格模型') && welcomeCopy.length < 110,
     welcomeCopy,
   );
   const removedChrome = await page.evaluate(() => ({
@@ -112,12 +112,42 @@ try {
     '渲染器信息存在',
     (await page.evaluate(() => document.getElementById('status-renderer').title)).length > 5,
   );
-  await page.locator('#btn-welcome-sample').click();
+  await page.locator('.menu-root[data-menu="file"] .menu-trigger').click();
+  const initialFileMenu = await page.locator('.menu-root[data-menu="file"] .menu-pop').innerText();
+  await page.keyboard.press('Escape');
+  check(
+    '无效的「载入示例」入口已删除（欢迎页与文件菜单）',
+    !welcomeCopy.includes('载入示例') &&
+      !initialFileMenu.includes('载入示例') &&
+      (await page.locator('#btn-welcome-sample').count()) === 0,
+    JSON.stringify({ welcomeCopy, initialFileMenu }),
+  );
+  await page.setInputFiles('#file-input', path.join(SAMPLES, 'torus-knot.obj'));
   await waitForModelLoaded(page);
   await waitForBvhReady(page);
   let state = await page.evaluate(() => window.__meshview.getState());
-  check('示例模型载入', state.models.length === 1 && state.models[0].triangles === 14336, JSON.stringify(state.models));
+  check('模型文件载入', state.models.length === 1 && state.models[0].triangles === 14336, JSON.stringify(state.models));
   check('默认光滑样式', state.style === 'smooth');
+  check(
+    '检查器底部载入耗时 / 文件大小行已删除',
+    await page.evaluate(() => !document.querySelector('.load-meta') && !document.getElementById('stat-load') && !document.getElementById('stat-size')),
+  );
+  const uiCopyAudit = await page.evaluate(() => {
+    const visibleText = document.body.innerText;
+    const attrs = [...document.querySelectorAll('[title],[aria-label]')].flatMap((el) => [
+      el.getAttribute('title') ?? '',
+      el.getAttribute('aria-label') ?? '',
+    ]);
+    // File extensions are lowercase `.obj`; only the old OBJ acronym is being audited.
+    const hits = [...(visibleText.match(/OBJ/g) ?? [])];
+    const attrHits = attrs.filter((s) => /OBJ/.test(s));
+    return { visibleObjCount: hits.length, attrHits: attrHits.slice(0, 5) };
+  });
+  check(
+    '界面可见文字与提示不再出现 OBJ，改为通用的模型 / 网格模型',
+    uiCopyAudit.visibleObjCount === 0 && uiCopyAudit.attrHits.length === 0,
+    JSON.stringify(uiCopyAudit),
+  );
   const canvasBox = await page.locator('#viewport').boundingBox();
   const cx = canvasBox.x + canvasBox.width * 0.5;
   const cy = canvasBox.y + canvasBox.height * 0.5;
@@ -150,6 +180,35 @@ try {
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => !window.__meshview.getState().locked);
   check('Esc 解除锁定', !(await page.locator('#pick-detail').isVisible()));
+  await page.mouse.click(cx, cy);
+  await page.waitForFunction(() => Boolean(window.__meshview.getState().locked));
+  await page.mouse.click(cx, cy, { button: 'right' });
+  await page.waitForFunction(() => !window.__meshview.getState().locked);
+  check('锁定拾取后鼠标右键单击解除锁定', !(await page.evaluate(() => Boolean(window.__meshview.getState().locked))));
+  await page.mouse.click(cx, cy);
+  await page.waitForFunction(() => Boolean(window.__meshview.getState().locked));
+  const targetBeforeRightDrag = await page.evaluate(() => window.__meshview.getDebug().camera.target);
+  await page.mouse.move(cx, cy);
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.move(cx + 40, cy + 12, { steps: 6 });
+  await page.mouse.up({ button: 'right' });
+  await page.waitForTimeout(220);
+  const afterRightDragLocked = await page.evaluate(() => ({
+    locked: Boolean(window.__meshview.getState().locked),
+    target: window.__meshview.getDebug().camera.target,
+  }));
+  check(
+    '右键拖动仍为平移且不会解除锁定',
+    afterRightDragLocked.locked &&
+      Math.hypot(
+        afterRightDragLocked.target[0] - targetBeforeRightDrag[0],
+        afterRightDragLocked.target[1] - targetBeforeRightDrag[1],
+        afterRightDragLocked.target[2] - targetBeforeRightDrag[2],
+      ) > 0.01,
+    JSON.stringify({ before: targetBeforeRightDrag, after: afterRightDragLocked }),
+  );
+  await page.locator('#btn-unlock').click();
+  await page.waitForFunction(() => !window.__meshview.getState().locked);
   await page.screenshot({ path: path.join(TEST_RESULTS, 'e2e', '01-sample-smooth.png') });
 
   // ── 2. Display controls ──────────────────────────────────────────────────
@@ -216,8 +275,8 @@ try {
   await download.saveAs(exportPath);
   check('PNG 视图快照导出', /\.png$/i.test(download.suggestedFilename()) && fs.statSync(exportPath).size > 10_000, download.suggestedFilename());
 
-  // ── 4. Mixed OBJ primitives + polygon/line/point picking ────────────────
-  section('混合 OBJ：凹多边形、线段、点元与树');
+// ── 4. Mixed mesh primitives + polygon/line/point picking ───────────────
+  section('混合模型：凹多边形、线段、点元与树');
   await page.close();
   page = await freshPage(context);
   await page.setInputFiles('#file-input', path.join(SAMPLES, 'mixed-primitives.obj'));
@@ -226,7 +285,7 @@ try {
   await page.waitForTimeout(200);
   state = await page.evaluate(() => window.__meshview.getState());
   const mixedId = state.models[0]?.id;
-  check('混合 OBJ 模型载入', state.models.length === 1 && state.models[0].name === 'mixed-primitives.obj' && state.models[0].vertices === 12, JSON.stringify(state.models));
+  check('混合模型载入', state.models.length === 1 && state.models[0].name === 'mixed-primitives.obj' && state.models[0].vertices === 12, JSON.stringify(state.models));
   const stats = await page.evaluate(() => ['stat-v', 'stat-tri', 'stat-face', 'stat-lines', 'stat-points', 'stat-mat'].map((id) => document.getElementById(id).textContent));
   check('混合图元统计', JSON.stringify(stats.slice(0, 5)) === JSON.stringify(['12', '6', '1', '6', '12']), JSON.stringify(stats));
   const treeText = await page.locator('#file-tree').innerText();
@@ -1015,11 +1074,11 @@ try {
     };
   });
   check(
-    '工作区行（新工程窗口）与工程行（添加 OBJ）职责分开',
+    '工作区行（新工程窗口）与工程行（添加模型）职责分开',
     treeStart.projectName === '未命名工程' &&
       treeStart.workspaceAdd.includes('新建工程') &&
       treeStart.workspaceAdd.includes('新窗口') &&
-      treeStart.projectAdd.includes('添加 OBJ') &&
+      treeStart.projectAdd.includes('添加模型') &&
       treeStart.workspaceToggle === 'true' &&
       treeStart.projectToggle === 'true' &&
       treeStart.projectRowVisible &&
@@ -1039,7 +1098,7 @@ try {
     pages: 1,
   }));
   check(
-    '工程行的 + 将 OBJ 加入当前工程，在原视口打开',
+    '工程行的 + 将模型加入当前工程，在原视口打开',
     projectAddResult.names.length === 1 && projectAddResult.names[0] === 'torus-knot.obj' && projectAddResult.projectName === '未命名工程' && context.pages().length === 1,
     JSON.stringify(projectAddResult),
   );
@@ -1122,7 +1181,7 @@ try {
   const oldAfterWorkspaceAdd = await page.evaluate(() => window.__meshview.getState().models.map((m) => m.name));
   const pagesAfterWorkspaceAdd = context.pages().filter((p) => !p.isClosed()).length;
   check(
-    '工作区行的 + 在平台内新建工程窗口并打开所选 OBJ，原视口模型不变',
+    '工作区行的 + 在平台内新建工程窗口并打开所选模型，原视口模型不变',
     workspaceNew.names.length === 1 &&
       workspaceNew.names[0] === 'precision-tetra.obj' &&
       workspaceNew.panes === 1 &&
@@ -1360,6 +1419,249 @@ try {
       afterUnsplit.visible === 1 &&
       afterUnsplit.paneCount === 1,
     JSON.stringify(afterUnsplit),
+  );
+  await page.close();
+
+  // ── 15. Custom RGB color picker for model color & viewport background ─────
+  section('自定义 RGB 色卡：模型颜色与视口背景');
+  page = await freshPage(context);
+  await page.setInputFiles('#file-input', path.join(SAMPLES, 'torus-knot.obj'));
+  await waitForModelLoaded(page);
+  await waitForBvhReady(page);
+  await page.waitForTimeout(180);
+  await page.locator('#model-swatches [data-custom-color="model"]').click();
+  await page.waitForFunction(() => !document.getElementById('color-picker-backdrop').hidden);
+  const pickerInitial = await page.evaluate(() => {
+    const value = (id) => document.getElementById(id).value;
+    return {
+      title: document.getElementById('color-picker-title').textContent,
+      context: document.getElementById('color-picker-context').textContent,
+      r: value('cp-r'),
+      g: value('cp-g'),
+      b: value('cp-b'),
+      hex: value('cp-hex'),
+      oldHex: document.getElementById('cp-old-hex').textContent,
+      cards: document.querySelectorAll('#cp-card-grid .cp-card').length,
+      coreParts: Boolean(
+        document.getElementById('cp-sv') &&
+          document.getElementById('cp-hue') &&
+          document.getElementById('cp-preview') &&
+          document.getElementById('cp-preview-old'),
+      ),
+      activeId: document.activeElement?.id,
+    };
+  });
+  check(
+    '模型颜色取色窗口：色域 / 色相条 / 新旧预览 / RGB / HEX / 色卡',
+    pickerInitial.title.includes('自定义模型颜色') &&
+      pickerInitial.context.includes('torus-knot.obj') &&
+      pickerInitial.r === '212' &&
+      pickerInitial.g === '173' &&
+      pickerInitial.b === '122' &&
+      pickerInitial.hex === '#D4AD7A' &&
+      pickerInitial.oldHex === '#D4AD7A' &&
+      pickerInitial.cards === 18 &&
+      pickerInitial.coreParts,
+    JSON.stringify(pickerInitial),
+  );
+  await page.locator('#cp-r').fill('18');
+  await page.locator('#cp-g').fill('52');
+  await page.locator('#cp-b').fill('86');
+  await page.waitForTimeout(100);
+  const afterRgb = await page.evaluate(() => ({
+    r: document.getElementById('cp-r').value,
+    g: document.getElementById('cp-g').value,
+    b: document.getElementById('cp-b').value,
+    hex: document.getElementById('cp-hex').value,
+    previewHex: document.getElementById('cp-preview-hex').textContent,
+  }));
+  check(
+    'RGB 输入实时同步预览与 HEX',
+    afterRgb.r === '18' && afterRgb.g === '52' && afterRgb.b === '86' && afterRgb.hex === '#123456' && afterRgb.previewHex === '#123456',
+    JSON.stringify(afterRgb),
+  );
+  await page.locator('#cp-card-grid .cp-card[data-color="#4c7fe0"]').click();
+  await page.waitForTimeout(80);
+  const afterCard = await page.evaluate(() => ({
+    r: document.getElementById('cp-r').value,
+    g: document.getElementById('cp-g').value,
+    b: document.getElementById('cp-b').value,
+    hex: document.getElementById('cp-hex').value,
+  }));
+  check(
+    '色卡可一键选用',
+    afterCard.hex === '#4C7FE0' && afterCard.r === '76' && afterCard.g === '127' && afterCard.b === '224',
+    JSON.stringify(afterCard),
+  );
+  await page.locator('#cp-hue').evaluate((el) => {
+    el.value = '120';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const svBox = await page.locator('#cp-sv').boundingBox();
+  await page.mouse.click(svBox.x + svBox.width * 0.5, svBox.y + svBox.height * 0.5);
+  await page.waitForTimeout(100);
+  const afterSv = await page.evaluate(() => ({
+    r: Number(document.getElementById('cp-r').value),
+    g: Number(document.getElementById('cp-g').value),
+    b: Number(document.getElementById('cp-b').value),
+    hex: document.getElementById('cp-hex').value,
+    previewHex: document.getElementById('cp-preview-hex').textContent,
+  }));
+  const svHex = `#${[afterSv.r, afterSv.g, afterSv.b].map((v) => v.toString(16).padStart(2, '0')).join('')}`.toUpperCase();
+  check(
+    '拖动色相条与饱和度 / 明度区取色，RGB 字段保持一致',
+    afterSv.hex === svHex && afterSv.previewHex === svHex && afterSv.hex !== '#4C7FE0',
+    JSON.stringify({ afterSv, svHex }),
+  );
+  await page.locator('#cp-hex').fill('#336699');
+  await page.waitForTimeout(80);
+  const afterHex = await page.evaluate(() => ({
+    r: document.getElementById('cp-r').value,
+    g: document.getElementById('cp-g').value,
+    b: document.getElementById('cp-b').value,
+    previewHex: document.getElementById('cp-preview-hex').textContent,
+  }));
+  check(
+    'HEX 输入同步 RGB 与预览',
+    afterHex.r === '51' && afterHex.g === '102' && afterHex.b === '153' && afterHex.previewHex === '#336699',
+    JSON.stringify(afterHex),
+  );
+  await page.locator('#cp-ok').click();
+  await page.waitForFunction(() => document.getElementById('color-picker-backdrop').hidden);
+  await page.waitForTimeout(160);
+  const modelCustom = await page.evaluate(() => {
+    const s = window.__meshview.getState();
+    const id = s.models[0].id;
+    return {
+      color: s.paneDisplays[0].colors[id],
+      customActive: document.querySelector('#model-swatches [data-custom-color="model"]').classList.contains('active'),
+      presetActive: document.querySelectorAll('#model-swatches .swatch[data-color].active').length,
+    };
+  });
+  check(
+    '确定后应用自定义 RGB 模型颜色并选中自定义色块',
+    modelCustom.color === '#336699' && modelCustom.customActive && modelCustom.presetActive === 0,
+    JSON.stringify(modelCustom),
+  );
+  await page.locator('#model-swatches [data-custom-color="model"]').click();
+  await page.waitForFunction(() => !document.getElementById('color-picker-backdrop').hidden);
+  await page.locator('#cp-hex').fill('#FF0000');
+  await page.locator('#cp-cancel').click();
+  await page.waitForFunction(() => document.getElementById('color-picker-backdrop').hidden);
+  const modelAfterCancel = await page.evaluate(() => {
+    const s = window.__meshview.getState();
+    return s.paneDisplays[0].colors[s.models[0].id];
+  });
+  check('取消取色不会改动模型颜色', modelAfterCancel === '#336699', String(modelAfterCancel));
+  await page.locator('#btn-bg').click();
+  await page.waitForFunction(() => !document.getElementById('bg-popover').hidden);
+  await page.locator('#btn-bg-custom').click();
+  await page.waitForFunction(() => !document.getElementById('color-picker-backdrop').hidden);
+  const bgPicker = await page.evaluate(() => ({
+    title: document.getElementById('color-picker-title').textContent,
+    hex: document.getElementById('cp-hex').value,
+    popoverHidden: document.getElementById('bg-popover').hidden,
+  }));
+  check(
+    '背景取色入口打开 RGB 色卡窗口并关闭背景浮层',
+    bgPicker.title === '自定义视口背景' && bgPicker.hex === '#171D27' && bgPicker.popoverHidden,
+    JSON.stringify(bgPicker),
+  );
+  await page.locator('#cp-r').fill('240');
+  await page.locator('#cp-g').fill('230');
+  await page.locator('#cp-b').fill('210');
+  await page.waitForTimeout(100);
+  const bgRgb = await page.evaluate(() => ({ hex: document.getElementById('cp-hex').value, previewHex: document.getElementById('cp-preview-hex').textContent }));
+  check('背景 RGB 输入换算为 HEX', bgRgb.hex === '#F0E6D2' && bgRgb.previewHex === '#F0E6D2', JSON.stringify(bgRgb));
+  await page.locator('#cp-ok').click();
+  await page.waitForFunction(() => document.getElementById('color-picker-backdrop').hidden);
+  await page.waitForTimeout(180);
+  const bgCustom = await page.evaluate(() => {
+    const s = window.__meshview.getState();
+    return {
+      bg: s.backgroundColor,
+      light: document.querySelector('#pane-primary').classList.contains('light-bg'),
+      customActive: document.querySelector('#bg-swatches [data-custom-color="background"]').classList.contains('active'),
+      presetActive: document.querySelectorAll('#bg-swatches .swatch[data-color].active').length,
+    };
+  });
+  check(
+    '确定后应用自定义 RGB 视口背景，浅色对比与自定义色块生效',
+    bgCustom.bg === '#f0e6d2' && bgCustom.light && bgCustom.customActive && bgCustom.presetActive === 0,
+    JSON.stringify(bgCustom),
+  );
+  await page.locator('#btn-bg').click();
+  await page.waitForFunction(() => !document.getElementById('bg-popover').hidden);
+  await page.locator('#btn-bg-custom').click();
+  await page.waitForFunction(() => !document.getElementById('color-picker-backdrop').hidden);
+  await page.locator('#cp-hex').fill('#000000');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.getElementById('color-picker-backdrop').hidden);
+  const bgAfterEsc = await page.evaluate(() => window.__meshview.getState().backgroundColor);
+  check('输入框聚焦时 Esc 仍可取消取色并保留原背景', bgAfterEsc === '#f0e6d2', bgAfterEsc);
+  await page.close();
+
+  // ── 16. File tree: full-name hover tooltip and clipping ──────────────────
+  section('文件树：完整文件名提示与文字不越界');
+  page = await freshPage(context);
+  const longFileName = 'very-long-网格模型文件名-for-overflow-test-一二三四五六七八九十.obj';
+  await page.setInputFiles('#file-input', {
+    name: longFileName,
+    mimeType: 'text/plain',
+    buffer: fs.readFileSync(path.join(SAMPLES, 'mixed-primitives.obj')),
+  });
+  await waitForModelLoaded(page);
+  await waitForBvhReady(page);
+  await page.waitForTimeout(180);
+  const treeHover = await page.evaluate(() => {
+    const node = document.querySelector('.tree-model');
+    const row = node.querySelector('.tree-row');
+    const title = node.querySelector('.model-title');
+    return {
+      nodeTitle: node.getAttribute('title'),
+      rowTitle: row.getAttribute('title'),
+      titleText: title.textContent,
+      titleTruncated: title.scrollWidth > title.clientWidth,
+      oldHint: node.outerHTML.includes('单击选择'),
+      modelSub: node.querySelector('.model-sub')?.textContent ?? '',
+    };
+  });
+  check(
+    '悬停模型节点只显示完整文件名，不再显示“单击选择…”提示',
+    treeHover.nodeTitle === longFileName &&
+      treeHover.rowTitle === longFileName &&
+      treeHover.titleText === longFileName &&
+      treeHover.titleTruncated &&
+      !treeHover.oldHint &&
+      treeHover.modelSub.startsWith('网格模型 · '),
+    JSON.stringify(treeHover),
+  );
+  await page.setViewportSize({ width: 1240, height: 900 });
+  await page.waitForTimeout(350);
+  const treeFit = await page.evaluate(() => {
+    const node = document.querySelector('.tree-model');
+    const nr = node.getBoundingClientRect();
+    const bad = [];
+    for (const el of node.querySelectorAll('.tree-row *, .tree-kids .tree-sub-row *, .tree-kids .tree-object-row *')) {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && (r.left < nr.left - 0.5 || r.right > nr.right + 0.5)) {
+        bad.push({ cls: el.className, text: (el.textContent || '').slice(0, 28), left: r.left, right: r.right, nodeRight: nr.right });
+      }
+    }
+    const firstRow = node.querySelector('.tree-row');
+    const parent = document.getElementById('left-panel');
+    return {
+      bad: bad.slice(0, 6),
+      panelOverflow: parent.scrollWidth - parent.clientWidth,
+      rowScroll: firstRow.scrollWidth - firstRow.clientWidth,
+      titleOverflow: getComputedStyle(node.querySelector('.model-title')).textOverflow,
+      subOverflow: getComputedStyle(node.querySelector('.tree-sub-row > span:not(.tree-sub-count)')).textOverflow,
+    };
+  });
+  check(
+    '窄侧栏下文件树与详情文字不越出节点边框（省略号收束）',
+    treeFit.bad.length === 0 && treeFit.panelOverflow <= 1 && treeFit.rowScroll <= 1 && treeFit.titleOverflow === 'ellipsis' && treeFit.subOverflow === 'ellipsis',
+    JSON.stringify(treeFit),
   );
   await page.close();
 

@@ -78,9 +78,9 @@
 
       <div class="toolbar" id="toolbar" role="toolbar" aria-label="视图工具栏">
         <div class="tool-group">
-          <button class="btn btn-primary" id="btn-open" type="button" title="打开 OBJ 网格 (Ctrl+O)">
+          <button class="btn btn-primary" id="btn-open" type="button" title="打开模型文件 (Ctrl+O)">
             <span id="btn-open-icon"></span>
-            <span id="btn-open-label">打开 OBJ</span>
+            <span id="btn-open-label">打开模型</span>
             <span class="btn-kbd">Ctrl O</span>
           </button>
         </div>
@@ -135,11 +135,11 @@
                 <span class="popover-hex" id="bg-current-hex">#171D27</span>
               </div>
               <div class="bg-swatch-grid" id="bg-popover-swatches"></div>
-              <label class="custom-bg-row" for="bg-custom-input">
+              <button class="custom-bg-row" id="btn-bg-custom" type="button" title="打开 RGB 色卡设置视口背景颜色">
                 <span class="custom-bg-chip" id="bg-custom-chip"></span>
-                <span class="custom-bg-text"><b>自定义颜色</b><small>点击选择任意背景色</small></span>
-                <input type="color" id="bg-custom-input" value="#171d27" aria-label="自定义背景颜色" />
-              </label>
+                <span class="custom-bg-text"><b>自定义 RGB 颜色…</b><small>色卡 / RGB / HEX</small></span>
+                <span class="custom-bg-arrow" data-icon="chevronRight"></span>
+              </button>
             </div>
           </div>
           <button class="tool-btn icon-only" id="btn-screenshot" type="button" title="导出当前视图为 PNG (Ctrl+Shift+S)">
@@ -162,7 +162,7 @@
           <div class="panel-header workspace-header">
             <button class="workspace-toggle" id="btn-workspace-toggle" type="button" title="收起或展开工作区树" aria-label="收起或展开工作区树" aria-expanded="true"><span data-icon="chevronDown"></span></button>
             <h2>工作区</h2>
-            <button class="icon-btn" id="btn-add-sidebar" type="button" title="新建工程并打开 OBJ…（在新窗口）" aria-label="新建工程并打开 OBJ（在新窗口）"></button>
+            <button class="icon-btn" id="btn-add-sidebar" type="button" title="新建工程并打开模型…（在新窗口）" aria-label="新建工程并打开模型（在新窗口）"></button>
           </div>
           <div class="panel-scroll left-scroll" id="workspace-tree-body">
             <div class="tree-shell" id="tree-shell">
@@ -173,13 +173,13 @@
                 <input class="tree-project-name-input" id="project-name-input" type="text" maxlength="80" aria-label="工程名称" hidden />
                 <span class="tree-badge" id="tree-count">0</span>
                 <button class="mini-icon tree-project-action" id="btn-rename-project" type="button" title="重命名工程" aria-label="重命名工程"><span data-icon="edit"></span></button>
-                <button class="mini-icon tree-project-action" id="btn-add-project" type="button" title="添加 OBJ 模型到当前工程" aria-label="添加 OBJ 模型到当前工程"><span data-icon="plus"></span></button>
+                <button class="mini-icon tree-project-action" id="btn-add-project" type="button" title="添加模型到当前工程" aria-label="添加模型到当前工程"><span data-icon="plus"></span></button>
               </div>
               <div class="tree-project-models" id="project-models">
                 <div class="tree-children" id="file-tree"></div>
                 <button class="tree-empty" id="tree-empty" type="button">
                   <span class="tree-empty-ico" data-icon="upload"></span>
-                  <span class="tree-empty-title">打开 OBJ 文件</span>
+                  <span class="tree-empty-title">打开模型文件</span>
                   <span class="tree-empty-sub">或将文件拖入窗口</span>
                 </button>
               </div>
@@ -237,17 +237,14 @@
 
           <div class="welcome" id="welcome">
             <div class="welcome-icon" data-icon="cube" aria-hidden="true"></div>
-            <h1>打开 OBJ 网格</h1>
+            <h1>打开网格模型</h1>
             <p>多边形、线框与点云</p>
             <div class="welcome-actions">
               <button class="btn btn-primary btn-large" id="btn-welcome-open" type="button">
-                <span data-icon="open"></span>打开 OBJ
-              </button>
-              <button class="btn btn-ghost btn-large" id="btn-welcome-sample" type="button">
-                载入示例
+                <span data-icon="open"></span>打开模型
               </button>
             </div>
-            <span class="welcome-hint">或将 .obj 文件拖入窗口</span>
+            <span class="welcome-hint">或将模型文件拖入窗口</span>
           </div>
 
           </div>
@@ -268,8 +265,8 @@
           <div class="drop-overlay" id="drop-overlay" hidden>
             <div class="drop-inner">
               <span class="drop-ico" data-icon="upload"></span>
-              <strong>松开以载入 OBJ</strong>
-              <span>支持一次拖入多个 .obj 文件</span>
+          <strong>松开以载入模型</strong>
+          <span>支持一次拖入多个模型文件</span>
             </div>
           </div>
         </section>
@@ -317,7 +314,7 @@
                 <button type="button" data-pick="line" title="拾取独立线段与网格面片边界">线段 / 边</button>
               </div>
               <div class="pick-empty" id="pick-empty">
-                <div><b>拾取网格坐标</b><span>悬停读取，单击锁定，Esc 解除。</span></div>
+                <div><b>拾取网格坐标</b><span>悬停读取，单击锁定，Esc 或右键单击解除。</span></div>
               </div>
               <div id="pick-detail" hidden>
                 <div class="pick-head">
@@ -375,10 +372,6 @@
                   <code id="bbox-size">—</code>
                 </div>
               </div>
-              <div class="load-meta">
-                <span id="stat-load">载入 —</span>
-                <span id="stat-size">—</span>
-              </div>
             </section>
           </div>
         </aside>
@@ -386,7 +379,7 @@
 
       <footer class="statusbar" id="statusbar">
         <div class="status-group status-left">
-          <span class="status-item"><i class="status-dot ok" id="status-dot"></i><span id="status-scene">就绪 · 等待打开网格</span></span>
+          <span class="status-item"><i class="status-dot ok" id="status-dot"></i><span id="status-scene">就绪 · 等待打开模型</span></span>
           <span class="status-divider"></span>
           <span class="status-coords" id="status-coords">未拾取 — 将光标移入视口</span>
         </div>
@@ -405,6 +398,46 @@
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
         <button class="modal-close icon-btn" id="modal-close" type="button" aria-label="关闭窗口"></button>
         <div class="modal-body" id="modal-body"></div>
+      </div>
+    </div>
+    <div class="color-picker-backdrop" id="color-picker-backdrop" hidden>
+      <div class="color-picker" role="dialog" aria-modal="true" aria-labelledby="color-picker-title">
+        <div class="cp-header">
+          <div>
+            <h2 id="color-picker-title">自定义颜色</h2>
+            <p class="cp-context" id="color-picker-context">拖动色域或输入精确 RGB</p>
+          </div>
+          <button class="icon-btn cp-close" id="color-picker-close" type="button" aria-label="关闭取色窗口" title="关闭"><span data-icon="close"></span></button>
+        </div>
+        <div class="cp-body">
+          <div class="cp-picker">
+            <div class="cp-sv" id="cp-sv" role="group" tabindex="0" aria-label="拖动选择饱和度和明度">
+              <span class="cp-sv-knob" id="cp-sv-knob"></span>
+            </div>
+            <input class="cp-hue" id="cp-hue" type="range" min="0" max="359" step="1" value="0" aria-label="色相" />
+          </div>
+          <div class="cp-previews">
+            <div class="cp-preview" id="cp-preview">
+              <span>新颜色</span><b id="cp-preview-hex">#000000</b>
+            </div>
+            <div class="cp-preview cp-preview-old" id="cp-preview-old">
+              <span>当前</span><b id="cp-old-hex">#000000</b>
+            </div>
+          </div>
+        </div>
+        <div class="cp-fields">
+          <label class="cp-field"><span>R</span><input id="cp-r" type="number" min="0" max="255" step="1" inputmode="numeric" aria-label="红通道 0 到 255" /></label>
+          <label class="cp-field"><span>G</span><input id="cp-g" type="number" min="0" max="255" step="1" inputmode="numeric" aria-label="绿通道 0 到 255" /></label>
+          <label class="cp-field"><span>B</span><input id="cp-b" type="number" min="0" max="255" step="1" inputmode="numeric" aria-label="蓝通道 0 到 255" /></label>
+          <label class="cp-field cp-field-hex"><span>HEX</span><input id="cp-hex" type="text" maxlength="7" spellcheck="false" autocomplete="off" aria-label="十六进制颜色 #RRGGBB" /></label>
+        </div>
+        <div class="cp-cards-head"><span>色卡</span><span>点击快速选用，也可继续微调</span></div>
+        <div class="cp-card-grid" id="cp-card-grid" role="group" aria-label="预设色卡"></div>
+        <div class="cp-footer">
+          <span class="cp-tip">更新将应用到当前模型 / 当前视口</span>
+          <button class="btn btn-ghost" id="cp-cancel" type="button">取消</button>
+          <button class="btn btn-primary" id="cp-ok" type="button">确定</button>
+        </div>
       </div>
     </div>
     <div class="file-input-host" hidden><input id="file-input" type="file" accept=".obj,text/plain" multiple /></div>

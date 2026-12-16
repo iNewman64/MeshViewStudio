@@ -53,6 +53,12 @@ const BG_COLORS: ColorPreset[] = [
   { name: '暖沙', hex: '#d8cfbd' },
 ];
 
+const COLOR_CARDS = [
+  '#ffffff', '#c7cfd8', '#8f9aa8', '#5a6674', '#2e3946', '#000000',
+  '#ef5d5d', '#f08a42', '#f1cc4c', '#8bcf61', '#41c59f', '#3fc3dc',
+  '#4c7fe0', '#7a5edb', '#b563da', '#e65d9f', '#a97245', '#6c4e3b',
+];
+
 const STYLE_LABELS: Record<RenderStyle, string> = {
   flat: '渲染样式',
   wireframe: '线框样式',
@@ -69,7 +75,6 @@ const PICK_LABELS: Record<PickMode, string> = {
 const DIGIT_STEPS = [4, 6, 8, 10, 12];
 const PREFS_KEY = 'meshview.prefs.v1';
 const RECENT_KEY = 'meshview.recent.v1';
-const SAMPLE_URL = 'samples/torus-knot.obj';
 
 const SECONDARY_PANE_HTML = [
   '<canvas class="viewport-canvas" tabindex="0" aria-label="三维模型视图 2"></canvas>',
@@ -117,7 +122,6 @@ interface LoadBufferOptions {
   path: string;
   size?: number;
   buffer: ArrayBuffer;
-  sample?: boolean;
 }
 
 interface DragState {
@@ -163,6 +167,12 @@ interface DisplaySettings {
 interface PaneDisplay extends DisplaySettings {
   hidden: Set<string>;
   colors: Map<string, string>;
+}
+
+interface ColorPickerState {
+  target: 'model' | 'background';
+  original: string;
+  hsv: { h: number; s: number; v: number };
 }
 
 interface AppState {
@@ -216,6 +226,51 @@ function fixedCoordinate(value: number, digits: number): string {
 
 function normalizeHex(value: string | null | undefined): string {
   return String(value ?? '').trim().toLowerCase();
+}
+
+function rgbFromHex(hex: string): { r: number; g: number; b: number } {
+  const clean = hex6(hex, '#000000').slice(1);
+  return { r: parseInt(clean.slice(0, 2), 16), g: parseInt(clean.slice(2, 4), 16), b: parseInt(clean.slice(4, 6), 16) };
+}
+
+function hexFromRgb(r: number, g: number, b: number): string {
+  const part = (value: number): string => Math.max(0, Math.min(255, Math.round(value))).toString(16).padStart(2, '0');
+  return `#${part(r)}${part(g)}${part(b)}`;
+}
+
+function rgbToHsv(r: number, g: number, b: number): { h: number; s: number; v: number } {
+  const rr = r / 255;
+  const gg = g / 255;
+  const bb = b / 255;
+  const max = Math.max(rr, gg, bb);
+  const min = Math.min(rr, gg, bb);
+  const delta = max - min;
+  let h = 0;
+  if (delta > 1e-12) {
+    if (max === rr) h = ((gg - bb) / delta) % 6;
+    else if (max === gg) h = (bb - rr) / delta + 2;
+    else h = (rr - gg) / delta + 4;
+    h *= 60;
+    if (h < 0) h += 360;
+  }
+  return { h, s: max === 0 ? 0 : delta / max, v: max };
+}
+
+function hsvToRgb(h: number, s: number, v: number): { r: number; g: number; b: number } {
+  const hh = ((h % 360) + 360) % 360;
+  const c = v * s;
+  const x = c * (1 - Math.abs(((hh / 60) % 2) - 1));
+  const m = v - c;
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  if (hh < 60) { r = c; g = x; }
+  else if (hh < 120) { r = x; g = c; }
+  else if (hh < 180) { g = c; b = x; }
+  else if (hh < 240) { g = x; b = c; }
+  else if (hh < 300) { r = x; b = c; }
+  else { r = c; b = x; }
+  return { r: Math.round((r + m) * 255), g: Math.round((g + m) * 255), b: Math.round((b + m) * 255) };
 }
 
 function pickIdentity(info: PickedInfo | null): string {
@@ -349,6 +404,9 @@ class MeshViewApp {
   private pointerDownOnCanvas = false;
   private pendingNewProjectSelection = false;
   private lastMiddleClick: { time: number; x: number; y: number; paneIndex: number } | null = null;
+  private colorPicker: ColorPickerState | null = null;
+  private colorPickerReturnFocus: HTMLElement | null = null;
+  private colorPickerDragging = false;
   private readonly startupTiming: Record<string, number> = {};
 
   private get view(): ViewPane {
@@ -459,10 +517,6 @@ class MeshViewApp {
       }
     }
 
-    const params = new URLSearchParams(location.search);
-    if (params.get('sample') === '1' && this.state.models.length === 0) {
-      await this.loadSample();
-    }
     // A tiny diagnostic surface for automated UI verification and power users.
     window.__meshview = {
       getState: () => ({
@@ -985,9 +1039,6 @@ class MeshViewApp {
       }
     });
     projectNameInput.addEventListener('blur', () => this.finishRenameProject(true));
-    on('btn-welcome-sample', () => {
-      void this.loadSample();
-    });
     on('btn-about-top', () => {
       void this.showAbout();
     });
@@ -1032,27 +1083,33 @@ class MeshViewApp {
     });
     $('model-swatches').addEventListener('click', (e) => {
       const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('.swatch');
-      if (btn?.dataset.color) this.setActiveModelColor(btn.dataset.color);
+      if (!btn) return;
+      if (btn.dataset.customColor === 'model') this.openColorPicker('model');
+      else if (btn.dataset.color) this.setActiveModelColor(btn.dataset.color);
     });
     const bgClick = (e: MouseEvent): void => {
       const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('.swatch');
-      if (btn?.dataset.color) this.setBackground(btn.dataset.color);
+      if (!btn) return;
+      if (btn.dataset.customColor === 'background') {
+        this.setBgPopoverOpen(false);
+        this.openColorPicker('background');
+      } else if (btn.dataset.color) this.setBackground(btn.dataset.color);
     };
     $('bg-swatches').addEventListener('click', bgClick);
     $('bg-popover-swatches').addEventListener('click', bgClick);
     $('btn-bg').addEventListener('click', () => {
       const pop = $('bg-popover');
-      pop.hidden = !pop.hidden;
-      $('btn-bg').setAttribute('aria-expanded', String(!pop.hidden));
+      this.setBgPopoverOpen(pop.hidden);
     });
-    $('bg-custom-input').addEventListener('input', (e) => {
-      this.setBackground((e.target as HTMLInputElement).value);
+    $('btn-bg-custom').addEventListener('click', () => {
+      this.setBgPopoverOpen(false);
+      this.openColorPicker('background');
     });
+    this.bindColorPicker();
     document.addEventListener('pointerdown', (e) => {
       const wrap = document.querySelector('.bg-control-wrap');
       if (!$('bg-popover').hidden && wrap && !wrap.contains(e.target as Node)) {
-        $('bg-popover').hidden = true;
-        $('btn-bg').setAttribute('aria-expanded', 'false');
+        this.setBgPopoverOpen(false);
       }
     });
 
@@ -1170,16 +1227,197 @@ class MeshViewApp {
   }
 
   private initSwatches(): void {
-    $('model-swatches').innerHTML = MODEL_COLORS.map(
-      (c) =>
-        `<button class="swatch" type="button" data-color="${c.hex}" title="${escapeAttr(c.name)} · ${c.hex}" aria-label="${escapeAttr(c.name)}" style="--swatch:${c.hex}"></button>`,
-    ).join('');
+    const customSwatch = (target: 'model' | 'background', label: string): string =>
+      `<button class="swatch color-custom" type="button" data-custom-color="${target}" title="${escapeAttr(`自定义${label} (RGB)…`)}" aria-label="${escapeAttr(`自定义${label}`)}">${icon('palette', 12)}</button>`;
+    $('model-swatches').innerHTML =
+      MODEL_COLORS.map(
+        (c) =>
+          `<button class="swatch" type="button" data-color="${c.hex}" title="${escapeAttr(c.name)} · ${c.hex}" aria-label="${escapeAttr(c.name)}" style="--swatch:${c.hex}"></button>`,
+      ).join('') + customSwatch('model', '模型颜色');
     const bgMarkup = BG_COLORS.map(
       (c) =>
         `<button class="swatch" type="button" data-color="${c.hex}" title="${escapeAttr(c.name)} · ${c.hex}" aria-label="${escapeAttr(c.name)}" style="--swatch:${c.hex}"></button>`,
     ).join('');
-    $('bg-swatches').innerHTML = bgMarkup;
+    $('bg-swatches').innerHTML = bgMarkup + customSwatch('background', '视口背景');
     $('bg-popover-swatches').innerHTML = bgMarkup;
+    $('cp-card-grid').innerHTML = COLOR_CARDS.map(
+      (color) =>
+        `<button class="cp-card" type="button" data-color="${color}" title="${color.toUpperCase()}" aria-label="色卡 ${color.toUpperCase()}" style="--card-color:${color}"></button>`,
+    ).join('');
+  }
+
+  private setBgPopoverOpen(open: boolean): void {
+    $('bg-popover').hidden = !open;
+    $('btn-bg').setAttribute('aria-expanded', String(open));
+  }
+
+  private bindColorPicker(): void {
+    $('color-picker-close').addEventListener('click', () => this.closeColorPicker(false));
+    $('cp-cancel').addEventListener('click', () => this.closeColorPicker(false));
+    $('cp-ok').addEventListener('click', () => this.closeColorPicker(true));
+    $('color-picker-backdrop').addEventListener('pointerdown', (e) => {
+      if (e.target === $('color-picker-backdrop')) this.closeColorPicker(false);
+    });
+    $('cp-card-grid').addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('.cp-card');
+      const color = btn?.dataset.color;
+      if (!this.colorPicker || !color || !/^#[0-9a-f]{6}$/i.test(color)) return;
+      this.colorPicker.hsv = rgbToHsv(rgbFromHex(color).r, rgbFromHex(color).g, rgbFromHex(color).b);
+      this.syncColorPickerUi();
+    });
+    for (const key of ['r', 'g', 'b'] as const) {
+      const input = $<HTMLInputElement>(`cp-${key}`);
+      input.addEventListener('input', () => {
+        if (!this.colorPicker) return;
+        if (input.value.trim() === '') return;
+        const value = Number(input.value);
+        if (!Number.isFinite(value)) return;
+        const rgb = hsvToRgb(this.colorPicker.hsv.h, this.colorPicker.hsv.s, this.colorPicker.hsv.v);
+        rgb[key] = Math.max(0, Math.min(255, Math.round(value)));
+        this.colorPicker.hsv = rgbToHsv(rgb.r, rgb.g, rgb.b);
+        this.syncColorPickerUi(key);
+      });
+      input.addEventListener('blur', () => this.syncColorPickerUi());
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          input.blur();
+        }
+      });
+    }
+    const hexInput = $<HTMLInputElement>('cp-hex');
+    hexInput.addEventListener('input', () => {
+      if (!this.colorPicker) return;
+      const raw = hexInput.value.trim().replace(/^#/, '');
+      if (!/^[0-9a-f]{6}$/i.test(raw)) return;
+      const rgb = rgbFromHex(`#${raw}`);
+      this.colorPicker.hsv = rgbToHsv(rgb.r, rgb.g, rgb.b);
+      this.syncColorPickerUi('hex');
+    });
+    hexInput.addEventListener('change', () => {
+      if (!this.colorPicker) return;
+      const raw = hexInput.value.trim().replace(/^#/, '');
+      if (/^[0-9a-f]{3}$/i.test(raw)) {
+        const full = raw.split('').map((c) => c + c).join('');
+        const rgb = rgbFromHex(`#${full}`);
+        this.colorPicker.hsv = rgbToHsv(rgb.r, rgb.g, rgb.b);
+      }
+      this.syncColorPickerUi();
+    });
+    hexInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        hexInput.blur();
+      }
+    });
+    $('cp-hue').addEventListener('input', (e) => {
+      if (!this.colorPicker) return;
+      this.colorPicker.hsv.h = Number((e.target as HTMLInputElement).value) || 0;
+      this.syncColorPickerUi('hsv');
+    });
+    const sv = $('cp-sv');
+    const pickSv = (e: PointerEvent): void => {
+      if (!this.colorPicker) return;
+      const rect = sv.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const s = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const v = 1 - Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+      this.colorPicker.hsv.s = s;
+      this.colorPicker.hsv.v = v;
+      this.syncColorPickerUi('hsv');
+    };
+    sv.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      this.colorPickerDragging = true;
+      try {
+        sv.setPointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+      pickSv(e);
+    });
+    sv.addEventListener('pointermove', (e) => {
+      if (this.colorPickerDragging) pickSv(e);
+    });
+    const endSv = (): void => {
+      this.colorPickerDragging = false;
+    };
+    sv.addEventListener('pointerup', endSv);
+    sv.addEventListener('pointercancel', endSv);
+    sv.addEventListener('lostpointercapture', endSv);
+  }
+
+  private colorPickerHex(): string {
+    if (!this.colorPicker) return '#000000';
+    const rgb = hsvToRgb(this.colorPicker.hsv.h, this.colorPicker.hsv.s, this.colorPicker.hsv.v);
+    return hexFromRgb(rgb.r, rgb.g, rgb.b);
+  }
+
+  private syncColorPickerUi(source?: 'r' | 'g' | 'b' | 'hex' | 'hsv'): void {
+    const picker = this.colorPicker;
+    if (!picker) return;
+    const rgb = hsvToRgb(picker.hsv.h, picker.hsv.s, picker.hsv.v);
+    const hex = hexFromRgb(rgb.r, rgb.g, rgb.b);
+    const sv = $('cp-sv');
+    sv.style.setProperty('--cp-hue', `${picker.hsv.h.toFixed(1)}deg`);
+    $('cp-sv-knob').style.left = `${(picker.hsv.s * 100).toFixed(2)}%`;
+    $('cp-sv-knob').style.top = `${((1 - picker.hsv.v) * 100).toFixed(2)}%`;
+    $<HTMLInputElement>('cp-hue').value = String(Math.round(picker.hsv.h));
+    $('cp-preview').style.background = hex;
+    $('cp-preview-hex').textContent = hex.toUpperCase();
+    $('cp-preview-old').style.background = picker.original;
+    $('cp-old-hex').textContent = picker.original.toUpperCase();
+    if (source !== 'r') $<HTMLInputElement>('cp-r').value = String(rgb.r);
+    if (source !== 'g') $<HTMLInputElement>('cp-g').value = String(rgb.g);
+    if (source !== 'b') $<HTMLInputElement>('cp-b').value = String(rgb.b);
+    if (source !== 'hex') $<HTMLInputElement>('cp-hex').value = hex.toUpperCase();
+    document.querySelectorAll<HTMLButtonElement>('#cp-card-grid .cp-card').forEach((btn) => {
+      btn.classList.toggle('active', normalizeHex(btn.dataset.color) === normalizeHex(hex));
+    });
+  }
+
+  private openColorPicker(target: 'model' | 'background'): void {
+    let hex = '#000000';
+    let title = '自定义颜色';
+    let context = '';
+    if (target === 'model') {
+      const model = this.state.models.find((m) => m.id === this.state.activeId);
+      if (!model) return;
+      hex = this.modelColor(model);
+      title = '自定义模型颜色';
+      context = `模型颜色 · ${model.name}`;
+    } else {
+      hex = this.display.backgroundColor;
+      title = '自定义视口背景';
+      context = `视口背景 · ${this.panes.length > 1 ? `视图 ${this.activePaneIndex + 1}` : '当前视口'}`;
+    }
+    this.setBgPopoverOpen(false);
+    this.colorPickerReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    this.colorPicker = { target, original: hex, hsv: rgbToHsv(rgbFromHex(hex).r, rgbFromHex(hex).g, rgbFromHex(hex).b) };
+    $('color-picker-title').textContent = title;
+    $('color-picker-context').textContent = `${context} · 拖动色域或输入精确 RGB / HEX`;
+    $('color-picker-backdrop').hidden = false;
+    this.syncColorPickerUi();
+    const hexInput = $<HTMLInputElement>('cp-hex');
+    hexInput.focus({ preventScroll: true });
+    hexInput.select();
+  }
+
+  private closeColorPicker(apply: boolean): void {
+    if (!this.colorPicker) return;
+    const picker = this.colorPicker;
+    if (apply) {
+      const hex = this.colorPickerHex();
+      if (picker.target === 'model') this.setActiveModelColor(hex);
+      else this.setBackground(hex);
+    }
+    this.colorPicker = null;
+    this.colorPickerDragging = false;
+    $('color-picker-backdrop').hidden = true;
+    const back = this.colorPickerReturnFocus;
+    this.colorPickerReturnFocus = null;
+    back?.focus({ preventScroll: true });
   }
 
   private menuState(): MenuState {
@@ -1322,6 +1560,11 @@ class MeshViewApp {
         } else {
           this.lastMiddleClick = { time: now, x, y, paneIndex: pane.index };
         }
+        return;
+      }
+      if (d.button === 2) {
+        // Right-click (without dragging) releases the lock. Right-drag remains pan.
+        if (this.state.locked) this.unlockSelection();
       }
     };
     canvas.addEventListener('pointerup', finishPointer);
@@ -1581,17 +1824,17 @@ class MeshViewApp {
         `<div class="sub-row"><span>拓扑</span><code>${info.polygonSize} 边多边形 · 三角片 #${info.triangleIndex + 1} · 重心 (${bary})</code></div>`;
     } else if (info.kind === 'vertex') {
       sub.innerHTML =
-        `<div class="sub-row"><span>类型</span><code>${info.standalonePoint ? '独立点元（OBJ p）' : '网格顶点（OBJ v）'}</code></div>` +
-        `<div class="sub-row"><span>索引</span><code>OBJ 顶点 v${info.vertexIndex + 1}（0 基内部索引 ${info.vertexIndex}）</code></div>`;
+        `<div class="sub-row"><span>类型</span><code>${info.standalonePoint ? '独立点元（p）' : '网格顶点（v）'}</code></div>` +
+        `<div class="sub-row"><span>索引</span><code>顶点 v${info.vertexIndex + 1}（0 基内部索引 ${info.vertexIndex}）</code></div>`;
     } else if (info.kind === 'line') {
       sub.innerHTML =
-        `<div class="sub-row"><span>端点</span><code>v${info.endpoints[0] + 1} ↔ v${info.endpoints[1] + 1}（OBJ 1 基索引）</code></div>` +
+        `<div class="sub-row"><span>端点</span><code>v${info.endpoints[0] + 1} ↔ v${info.endpoints[1] + 1}（1 基索引）</code></div>` +
         `<div class="sub-row"><span>长度</span><code>${escapeHtml(formatSignedCompact(info.length, 6))}</code></div>` +
-        `<div class="sub-row"><span>分段</span><code>OBJ 线段 #${info.segmentIndex + 1}</code></div>`;
+        `<div class="sub-row"><span>分段</span><code>模型线段 #${info.segmentIndex + 1}</code></div>`;
     } else {
       const adjacent = info.adjacentFaces.length;
       sub.innerHTML =
-        `<div class="sub-row"><span>端点</span><code>v${info.endpoints[0] + 1} ↔ v${info.endpoints[1] + 1}（OBJ 1 基索引）</code></div>` +
+        `<div class="sub-row"><span>端点</span><code>v${info.endpoints[0] + 1} ↔ v${info.endpoints[1] + 1}（1 基索引）</code></div>` +
         `<div class="sub-row"><span>长度</span><code>${escapeHtml(formatSignedCompact(info.length, 6))}</code></div>` +
         `<div class="sub-row"><span>类型</span><code>${info.boundary ? '面片边界' : '面内三角剖分对角线'} · ${adjacent} 个邻接面片</code></div>` +
         `<div class="sub-row"><span>邻接</span><code>${info.adjacentFaces.map((f) => `面 #${f.faceIndex + 1}（${f.polygonSize} 边）`).join(' · ') || '—'}</code></div>`;
@@ -1666,7 +1909,7 @@ class MeshViewApp {
     if (!model) {
       for (const [id, value] of [
         ['stat-v', '—'], ['stat-tri', '—'], ['stat-face', '—'], ['stat-lines', '—'], ['stat-points', '—'], ['stat-mat', '—'],
-        ['bbox-min', '—'], ['bbox-max', '—'], ['bbox-size', '—'], ['stat-load', '载入 —'], ['stat-size', '—'],
+        ['bbox-min', '—'], ['bbox-max', '—'], ['bbox-size', '—'],
       ] as [string, string][]) {
         $(id).textContent = value;
       }
@@ -1696,13 +1939,14 @@ class MeshViewApp {
       size.push(Number.isFinite(d) ? d : Infinity);
     }
     $('bbox-size').textContent = `(${size.map((v) => (Number.isFinite(v) ? formatCoordinate(v, digits) : '超出 Float64 范围')).join(', ')})`;
-    $('stat-load').textContent = `载入 ${formatDuration(model.loadMs)} · 解析 ${formatDuration(stats.parseMs)}`;
-    $('stat-load').title = stats.warnings > 0 ? `解析完成，共记录 ${stats.warnings} 条容错警告` : '端到端载入耗时（含文件读取、解析、GPU 上传与首次绘制）';
-    $('stat-size').textContent = formatBytes(model.sizeBytes);
+    const modelColorNow = this.modelColor(model);
     document.querySelectorAll<HTMLButtonElement>('#model-swatches .swatch').forEach((b) => {
       b.disabled = false;
-      b.classList.toggle('active', normalizeHex(b.dataset.color) === normalizeHex(this.modelColor(model)));
+      b.classList.toggle('active', normalizeHex(b.dataset.color) === normalizeHex(modelColorNow));
     });
+    document
+      .querySelector<HTMLButtonElement>('#model-swatches [data-custom-color="model"]')
+      ?.classList.toggle('active', !MODEL_COLORS.some((c) => c.hex === normalizeHex(modelColorNow)));
   }
 
   private syncBackgroundControls(): void {
@@ -1710,7 +1954,6 @@ class MeshViewApp {
     $('bg-dot').style.background = bg;
     $('bg-custom-chip').style.background = bg;
     $('bg-current-hex').textContent = bg.toUpperCase();
-    $<HTMLInputElement>('bg-custom-input').value = bg;
     for (const pane of this.panes) {
       pane.root.classList.toggle('light-bg', relativeLuminance(pane.display.backgroundColor) > 0.55);
     }
@@ -1719,6 +1962,9 @@ class MeshViewApp {
         b.classList.toggle('active', normalizeHex(b.dataset.color) === bg);
       });
     }
+    document
+      .querySelector<HTMLButtonElement>('#bg-swatches [data-custom-color="background"]')
+      ?.classList.toggle('active', !BG_COLORS.some((c) => c.hex === normalizeHex(bg)));
   }
 
   private syncDisplayControls(): void {
@@ -1789,7 +2035,7 @@ class MeshViewApp {
     const busy = Boolean(this.state.loading);
     const btn = $<HTMLButtonElement>('btn-open');
     btn.disabled = busy;
-    $('btn-open-label').textContent = busy ? '正在载入…' : '打开 OBJ';
+    $('btn-open-label').textContent = busy ? '正在载入…' : '打开模型';
     $('btn-open-icon').innerHTML = icon(busy ? 'spinner' : 'open', 16);
     const spin = $('btn-open-icon').firstElementChild as SVGElement | null;
     if (busy && spin) spin.style.animation = 'spin .9s linear infinite';
@@ -1894,11 +2140,11 @@ class MeshViewApp {
         const glyph = st.triangles > 0 ? 'cube' : st.lineSegments > 0 ? 'wire' : 'spark';
         const visible = this.isModelVisible(model, this.view);
         return (
-          `<div class="tree-model${active ? ' active' : ''}${expanded ? ' expanded' : ''}${visible ? '' : ' hidden'}" data-model-id="${escapeAttr(model.id)}">` +
-          `<div class="tree-row model-row" data-action="select" title="单击选择 · 双击聚焦此模型">` +
+          `<div class="tree-model${active ? ' active' : ''}${expanded ? ' expanded' : ''}${visible ? '' : ' hidden'}" data-model-id="${escapeAttr(model.id)}" title="${escapeAttr(model.name)}">` +
+          `<div class="tree-row model-row" data-action="select" title="${escapeAttr(model.name)}">` +
           `<button class="tree-chevron" type="button" data-action="toggle-expand" aria-label="${expanded ? '折叠' : '展开'}模型详情" aria-expanded="${expanded}">${icon('chevronRight', 13)}</button>` +
           `<span class="model-glyph">${icon(glyph, 15)}</span>` +
-          `<span class="model-label"><span class="model-title">${escapeHtml(model.name)}</span><span class="model-sub">OBJ · ${sub}</span></span>` +
+          `<span class="model-label"><span class="model-title">${escapeHtml(model.name)}</span><span class="model-sub">网格模型 · ${sub}</span></span>` +
           `<button class="mini-icon eye" type="button" data-action="toggle-visible" aria-label="${visible ? '在当前视口隐藏模型' : '在当前视口显示模型'}" title="${visible ? '在当前视口隐藏模型' : '在当前视口显示模型'}">${icon(visible ? 'eye' : 'eyeOff', 15)}</button>` +
           `<button class="mini-icon remove" type="button" data-action="remove" aria-label="移除模型" title="移除模型">${icon('close', 14)}</button>` +
           `</div>${expanded ? this.renderTreeChildren(model) : ''}</div>`
@@ -1975,8 +2221,8 @@ class MeshViewApp {
       .join('');
   }
 
-  private addRecent(opts: { name: string; path: string; size: number; sample?: boolean }): void {
-    if (opts.sample || !opts.path || opts.path.startsWith('sample://') || !this.bridge) return;
+  private addRecent(opts: { name: string; path: string; size: number }): void {
+    if (!opts.path || !this.bridge) return;
     if (!/^[a-zA-Z]:[\\/]|^\//.test(opts.path)) return;
     const filtered = this.state.recent.filter((r) => r.path !== opts.path);
     filtered.unshift({ path: opts.path, name: opts.name, size: opts.size, when: Date.now() });
@@ -2399,7 +2645,7 @@ class MeshViewApp {
     const objFiles: File[] = [];
     for (const f of files) {
       if (/\.obj$/i.test(f.name)) objFiles.push(f);
-      else this.showToast(`已忽略 ${f.name}：当前版本仅支持 Wavefront OBJ（.obj）`, 'warn');
+      else this.showToast(`已忽略 ${f.name}：当前版本支持的模型格式为 .obj`, 'warn');
     }
     for (const file of objFiles) {
       if (this.state.loading) break;
@@ -2436,32 +2682,10 @@ class MeshViewApp {
     const item = this.state.recent[index];
     if (!item) return;
     if (!this.bridge) {
-      this.showToast('浏览器预览无法按本地路径重新打开，请使用“打开 OBJ”。', 'info');
+      this.showToast('浏览器预览无法按本地路径重新打开，请使用“打开模型”。', 'info');
       return;
     }
     await this.openPath(item.path);
-  }
-
-  private async loadSample(): Promise<void> {
-    if (this.state.loading) {
-      this.showToast('正在载入模型，请稍候。', 'info');
-      return;
-    }
-    try {
-      const url = new URL(SAMPLE_URL, document.baseURI).href;
-      const response = await fetch(url);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const buffer = await response.arrayBuffer();
-      await this.loadBuffer({
-        name: 'torus-knot.obj',
-        path: 'sample://torus-knot.obj',
-        size: buffer.byteLength,
-        buffer,
-        sample: true,
-      });
-    } catch (err) {
-      this.showToast(`示例模型载入失败：${this.errorMessage(err)}`, 'error');
-    }
   }
 
   private cancelLoading(): void {
@@ -2600,7 +2824,7 @@ class MeshViewApp {
           this.renderNow();
           const totalMs = performance.now() - started;
           model.loadMs = totalMs;
-          this.addRecent({ name: opts.name, path: opts.path, size, sample: opts.sample });
+          this.addRecent({ name: opts.name, path: opts.path, size });
           settle(true);
           this.refreshSceneUi();
           if (this.state.pointerInside) this.queueHoverPick();
@@ -2767,6 +2991,13 @@ class MeshViewApp {
   }
 
   private onKeyDown(e: KeyboardEvent): void {
+    if (!$('color-picker-backdrop').hidden) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        this.closeColorPicker(false);
+      }
+      return;
+    }
     if (this.isTypingTarget(e.target)) return;
     const modalOpen = !$('modal-backdrop').hidden;
     if (modalOpen) {
@@ -2841,7 +3072,6 @@ class MeshViewApp {
       return;
     }
     if (action === 'open') return this.openFileDialog();
-    if (action === 'loadSample') return this.loadSample();
     if (action === 'screenshot') return this.saveScreenshot();
     if (action === 'closeActive') return this.closeActive();
     if (action === 'clearScene') return this.clearScene();
@@ -2972,7 +3202,7 @@ class MeshViewApp {
     lines.push(`模型: ${model?.name ?? info.modelId}`);
     lines.push(`类型: ${kindLabel(info)} ${indexLabel(info)}`);
     if (info.kind === 'face') {
-      lines.push(`OBJ 面索引(1基): ${info.faceIndex + 1}`);
+      lines.push(`模型面索引(1基): ${info.faceIndex + 1}`);
       lines.push(`三角片索引(0基): ${info.triangleIndex}`);
       lines.push(`多边形边数: ${info.polygonSize}`);
       lines.push(`面上点坐标: ${info.point.map((v) => fixedCoordinate(v, d)).join(', ')}`);
@@ -2989,17 +3219,17 @@ class MeshViewApp {
         }
       }
     } else if (info.kind === 'vertex') {
-      lines.push(`OBJ 顶点索引(1基): ${info.vertexIndex + 1}`);
-      lines.push(`类型: ${info.standalonePoint ? '独立点元 (OBJ p)' : '网格顶点 (OBJ v)'}`);
+      lines.push(`模型顶点索引(1基): ${info.vertexIndex + 1}`);
+      lines.push(`类型: ${info.standalonePoint ? '独立点元 (p)' : '网格顶点 (v)'}`);
       lines.push(`坐标: ${info.point.map((v) => fixedCoordinate(v, d)).join(', ')}`);
     } else if (info.kind === 'line') {
-      lines.push(`OBJ 线段索引(1基): ${info.segmentIndex + 1}`);
+      lines.push(`模型线段索引(1基): ${info.segmentIndex + 1}`);
       lines.push(`端点(1基): v${info.endpoints[0] + 1} ↔ v${info.endpoints[1] + 1}`);
       lines.push(`线上点坐标: ${info.point.map((v) => fixedCoordinate(v, d)).join(', ')}`);
       lines.push(`长度: ${formatSignedCompact(info.length, 8).replace(/−/g, '-')}`);
     } else {
       lines.push(`网格边索引(1基): ${info.edgeIndex + 1}`);
-      lines.push(`类型: ${info.boundary ? '原 OBJ 多边形边界边' : '多边形内三角剖分对角线'}`);
+      lines.push(`类型: ${info.boundary ? '原模型多边形边界边' : '多边形内三角剖分对角线'}`);
       lines.push(`端点(1基): v${info.endpoints[0] + 1} ↔ v${info.endpoints[1] + 1}`);
       lines.push(`边上点坐标: ${info.point.map((v) => fixedCoordinate(v, d)).join(', ')}`);
       lines.push(`长度: ${formatSignedCompact(info.length, 8).replace(/−/g, '-')}`);
@@ -3099,7 +3329,7 @@ class MeshViewApp {
         `<h2 id="modal-title">高精度三维网格查看工作台</h2>` +
         `<p class="modal-lead">面向三角网格与点线几何的本地查看、检查与诊断工具。界面与操作参考 MeshLab，并以现代 GPU 渲染架构重新实现高精度坐标与超大模型的流畅浏览。</p>` +
         `<div class="modal-grid">` +
-        `<div class="modal-tile"><b>OBJ 完整几何</b><span>多边形（含凹 n 边形）、三角网格、线段、点元、对象 / 组、材质与顶点色；支持负索引与反斜杠续行。</span></div>` +
+        `<div class="modal-tile"><b>网格模型完整几何</b><span>多边形（含凹 n 边形）、三角网格、线段、点元、对象 / 组、材质与顶点色；支持负索引与反斜杠续行。</span></div>` +
         `<div class="modal-tile"><b>三种显示样式</b><span>面法向渲染、三角线框、平均顶点法向光滑。支持叠加线框与法向相反面片的双面补光。</span></div>` +
         `<div class="modal-tile"><b>精确拾取</b><span>悬停读取、单击锁定；显示 10 位小数坐标、面质心、法向、面积、重心坐标与所有顶点坐标。</span></div>` +
         `<div class="modal-tile"><b>超大规模与极端尺度</b><span>Float64 原始坐标、局部原点 + double-single GPU 顶点、场景归一化与自适应裁剪面。</span></div>` +
@@ -3116,7 +3346,7 @@ class MeshViewApp {
         `<p class="modal-lead">这些快捷键与 MeshLab 的常用手势保持一致，并针对高精度连续查看做了补充。</p>` +
         `<div class="shortcut-grid">` +
         row(['Ctrl', 'N'], '新建工程窗口') +
-        row(['Ctrl', 'O'], '打开 OBJ 文件') +
+        row(['Ctrl', 'O'], '打开模型文件') +
         row(['Ctrl', 'Shift', 'S'], '导出当前视图 PNG') +
         row(['F'], '适应窗口（全部可见模型）') +
         row(['R'], '重置为等轴测视角') +
@@ -3133,6 +3363,7 @@ class MeshViewApp {
         row(['Shift', '滚轮'], '快速深度缩放') +
         `<div class="shortcut-row"><span>左键拖动 / 单击</span><span class="keys"><kbd>旋转</kbd><kbd>锁定</kbd></span></div>` +
         `<div class="shortcut-row"><span>右键或中键拖动</span><span class="keys"><kbd>平移视图</kbd></span></div>` +
+        `<div class="shortcut-row"><span>右键单击（已锁定时）</span><span class="keys"><kbd>解除拾取锁定</kbd></span></div>` +
         `<div class="shortcut-row"><span>鼠标中键双击</span><span class="keys"><kbd>适应视图</kbd></span></div>` +
         `</div>` +
         `<div class="modal-note">滚轮以光标所在的网格表面点为锚点缩放；Shift + 滚轮加速。视图菜单可水平或垂直分割当前视图。</div>`,
@@ -3170,7 +3401,7 @@ class MeshViewApp {
       `<div class="modal-eyebrow">PRECISION ARCHITECTURE</div><h2 id="modal-title">数据精度架构说明</h2>` +
         `<p class="modal-lead">为什么 MeshView 能同时处理超大坐标、极小坐标与几乎重叠的薄片？下面是坐标从文件到屏幕的完整路径。</p>` +
         `<div class="modal-grid">` +
-        `<div class="modal-tile"><b>① Float64 原始存储</b><span>OBJ 的所有顶点坐标在解析线程中以 IEEE-754 double 保存，不在导入阶段降为 float32；拾取与坐标显示始终读取原始 double。</span></div>` +
+        `<div class="modal-tile"><b>① Float64 原始存储</b><span>模型的所有顶点坐标在解析线程中以 IEEE-754 double 保存，不在导入阶段降为 float32；拾取与坐标显示始终读取原始 double。</span></div>` +
         `<div class="modal-tile"><b>② 局部原点 + double-single</b><span>每个模型以包围盒中心为锚点，GPU 顶点保存 (高 float32, 低 float32) 两部分，等效约 48 位相对精度；相机平移也以同样方式拆分。</span></div>` +
         `<div class="modal-tile"><b>③ 场景归一化</b><span>按可见场景半径归一化所有坐标后再计算视图矩阵，因此 1e+30 与 1e−30 尺度的模型都不会使 float32 溢出或下溢。</span></div>` +
         `<div class="modal-tile"><b>④ 聚焦式裁剪面</b><span>近 / 远裁剪面随相机距离收紧，缩放倍率越高，深度缓冲在焦点附近的有效精度越高；配合双精度 CPU 射线求交，拾取坐标不受深度量化影响。</span></div>` +

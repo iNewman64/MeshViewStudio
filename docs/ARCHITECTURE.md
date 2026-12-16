@@ -1,6 +1,6 @@
 # MeshView Studio 架构说明
 
-版本 0.4.1 · 只读高精度查看版
+版本 0.5.0 · 只读高精度查看版
 
 ## 1. 设计目标
 
@@ -10,7 +10,7 @@ MeshView Studio 的第一版要在桌面端把三件事做扎实：
 2. **显示准确**：从 `1e+30` 到 `1e-30` 的几何数量级、`1e-8` 的超薄层间距、10 位小数坐标显示都不失真；GPU 画面与 CPU 拾取严格对齐。
 3. **便于演化**：解析、数据契约、拾取、相机、渲染、UI 与桌面壳解耦，编辑 / 处理菜单作为显式预留接口存在，不把“查看器”写死成最终形态。
 
-非目标（v0.4.1）：网格修改内核、贴图渲染、PLY / STL、多选、撤销栈与工程文件。
+非目标（v0.5.0）：网格修改内核、贴图渲染、多选、撤销栈与工程文件；本轮只统一模型文案与取色 / 交互，尚未接入 STL / OFF / OSG 导入器（路线图已有 importers 规划）。
 
 ## 2. 总览
 
@@ -284,7 +284,7 @@ far    = D + max(fitPad, 12 * D)
 - `currentJob / requestId` 过滤过期进度 / 结果；被移除模型的 BVH Worker 会终止并丢弃结果。
 - 空文件或零有效几何不会留在场景中。
 - 载入耗时 `model.loadMs` 包括文件读取、解析、首帧绘制与 GPU 上传，所以 UI 显示的是真实端到端时间；`mesh.stats.parseMs` 只计 Worker 内解析时间。
-- 最近记录只保存规范化的本地路径、名字、大小、时间；示例（`sample://…`）不进入最近列表。
+- 最近记录只保存规范化的本地路径、名字、大小、时间。
 
 ## 10. Electron 桌面壳
 
@@ -323,7 +323,7 @@ far    = D + max(fitPad, 12 * D)
 
 - 相机 `viewRotationParts` 矩阵 × 向量等于与 basis 的点积；`rayFromScreen` 原点在所有像素一致；`project` 与 `rayFromScreen` 互为逆；`zoomTowardPoint` 保持屏幕坐标不变。
 - E2E 在 1e-8 薄片上先验证俯视读 `z=1e-8`，再以内部像素为锚点连续 45 次滚轮（每档中途读光标处 `gl.readPixels` 与相机距离，镜头缩至 <1e-5 世界单位），断言无背景穿透、读数一直为上层，随后翻转到下方读 `z=0`。
-- E2E 的 119 项检查（v0.4.1）覆盖界面、菜单、文件树、IO 反馈以及背面明暗、网格边拾取、极限缩放回归、视图分割、多窗口独立场景、中键双击适应视图、正交投影、工作区 / 工程树、按视口独立显示与 v0.4.1 的点击选择 / 显隐位姿回归。
+- E2E 的 137 项检查（v0.5.0）覆盖界面、菜单、文件树、IO 反馈以及背面明暗、网格边拾取、极限缩放回归、视图分割、多窗口独立场景、中键双击适应视图、正交投影、工作区 / 工程树、按视口独立显示、v0.4.1 的点击选择 / 显隐位姿与 v0.5.0 的文案 / 文件树 / 自定义 RGB / 右键解锁回归。
 
 ## 13. 扩展路线图
 
@@ -404,7 +404,7 @@ far     = D + farPad
 
 ### 16.6 界面精简
 
-移除的标识：`gpu-chip`、`.tips-section`、`.left-footer`、`.inspector-footnote`、`lighting-hint`、`.menubar-hint`、hero 插画与卖点标签。保留的 DOM ID 被测试锁定，例如 `#viewport` 仍指主 pane canvas。样式在 `src/styles.css` 末尾的 “Round 2” 区覆盖旧值：左栏 246 px、右栏 338 px；欢迎页为中性「打开 OBJ 网格」入口；检查器坐标 12.5 px、字段 11.5 px、类型 12 px；菜单注解和 redundant notes 移除，预留项只保留简短分组标题。`.welcome-icon` 用静态 cube 图标替换原 `buildHeroArt()`。界面没有新增框架或图标库依赖。
+移除的标识：`gpu-chip`、`.tips-section`、`.left-footer`、`.inspector-footnote`、`lighting-hint`、`.menubar-hint`、hero 插画与卖点标签。保留的 DOM ID 被测试锁定，例如 `#viewport` 仍指主 pane canvas。样式在 `src/styles.css` 末尾的 “Round 2” 区覆盖旧值：左栏 246 px、右栏 338 px；欢迎页为中性「打开网格模型」入口；检查器坐标 12.5 px、字段 11.5 px、类型 12 px；菜单注解和 redundant notes 移除，预留项只保留简短分组标题。`.welcome-icon` 用静态 cube 图标替换原 `buildHeroArt()`。界面没有新增框架或图标库依赖。
 
 ## 17. v0.3.0 增量：中键双击与启动优化
 
@@ -430,7 +430,7 @@ pointerdown 早先已调用 `setActivePane(pane.index)`，因此分割视图下�
 
 ### 17.3 分发：快速 ZIP 取代每次自解压
 
-新增 `scripts/package-fast.mjs` / `npm run pack:fast`：先 `npm run pack:dir`，在 `release/win-unpacked` 写入 `使用说明.txt`，再 `Compress-Archive -CompressionLevel Optimal` 生成 `release/MeshView-Studio-0.4.1-x64-fast.zip`（约 130 MB，解压后约 400 MB）。用户解压一次后直接运行 `MeshView Studio.exe`；不再有 portable NSIS 每次启动的 `RMDir /r` → 解压 → 退出清理步骤。原 `pack:portable` 保留作临时单文件用途。`scripts/bench-startup.mjs` / `npm run bench:startup` 通过 CDP 轮询 `app://bundle` 页面目标与 `window.__meshview` 测量 target / app-ready 时间并保存 `test-results/startup.json`。详细实测与误差来源见 [STARTUP.md](STARTUP.md)。
+新增 `scripts/package-fast.mjs` / `npm run pack:fast`：先 `npm run pack:dir`，在 `release/win-unpacked` 写入 `使用说明.txt`，再 `Compress-Archive -CompressionLevel Optimal` 生成 `release/MeshView-Studio-0.5.0-x64-fast.zip`（约 130 MB，解压后约 400 MB）。用户解压一次后直接运行 `MeshView Studio.exe`；不再有 portable NSIS 每次启动的 `RMDir /r` → 解压 → 退出清理步骤。原 `pack:portable` 保留作临时单文件用途。`scripts/bench-startup.mjs` / `npm run bench:startup` 通过 CDP 轮询 `app://bundle` 页面目标与 `window.__meshview` 测量 target / app-ready 时间并保存 `test-results/startup.json`。详细实测与误差来源见 [STARTUP.md](STARTUP.md)。
 
 ## 18. v0.4.0 增量：正交投影、工作区 / 工程树、按视口显示
 
@@ -459,8 +459,8 @@ far       = D + halfDepth
 
 左侧面板现在是三级结构的可折叠树：
 
-- **工作区根行**：标题 `工作区` 前的 chevron（`btn-workspace-toggle`）切换 `state.workspaceTreeOpen`；折叠时 `#left-panel.workspace-collapsed #workspace-tree-body { display:none }`，保留标题行与 `+`。工作区行的 `+`（同样在文件菜单 `新建工程并打开 OBJ…`）打开 `dialog:pickObjPaths` 原生多选文件对话框；选中后调用 `newProjectWindow(paths)` → IPC `window:newProject` 在新 BrowserWindow 中打开，每个选中路径在**新窗口**里顺序载入；当前窗口不动。浏览器预览走同语义的 fallback：`file-input` 选文件后 `window.open`，新窗口通过同源 `postMessage` 注册 ready，再接收结构化克隆的 `File[]` 并调用 `loadBrowserFiles`。
-- **工程行**：`btn-rename-project` 或双击 `#project-name` 打开 `#project-name-input` 内联编辑；Enter / blur 提交，Esc 取消，空名称保持原名。`state.projectName` 同步 `#title-doc`、`document.title` 与每个 pane 的 `.vp-crumb`；工程名仅属于当前窗口会话，不写入共享偏好。`btn-project-toggle` 切换 `state.projectTreeOpen`，`#tree-shell.project-collapsed #project-models { display:none }`。行的 `+`（`btn-add-project`）调用与原「打开 OBJ」相同的 `openFileDialog → loadPathEntries`，把 OBJ **加入当前工程窗口**。原工具栏 / `Ctrl+O` / 空状态按钮 / 拖放仍执行「加入当前工程」。
+- **工作区根行**：标题 `工作区` 前的 chevron（`btn-workspace-toggle`）切换 `state.workspaceTreeOpen`；折叠时 `#left-panel.workspace-collapsed #workspace-tree-body { display:none }`，保留标题行与 `+`。工作区行的 `+`（同样在文件菜单 `新建工程并打开模型…`）打开 `dialog:pickObjPaths` 原生多选文件对话框；选中后调用 `newProjectWindow(paths)` → IPC `window:newProject` 在新 BrowserWindow 中打开，每个选中路径在**新窗口**里顺序载入；当前窗口不动。浏览器预览走同语义的 fallback：`file-input` 选文件后 `window.open`，新窗口通过同源 `postMessage` 注册 ready，再接收结构化克隆的 `File[]` 并调用 `loadBrowserFiles`。
+- **工程行**：`btn-rename-project` 或双击 `#project-name` 打开 `#project-name-input` 内联编辑；Enter / blur 提交，Esc 取消，空名称保持原名。`state.projectName` 同步 `#title-doc`、`document.title` 与每个 pane 的 `.vp-crumb`；工程名仅属于当前窗口会话，不写入共享偏好。`btn-project-toggle` 切换 `state.projectTreeOpen`，`#tree-shell.project-collapsed #project-models { display:none }`。行的 `+`（`btn-add-project`）调用与原「打开模型」相同的 `openFileDialog → loadPathEntries`，把模型 **加入当前工程窗口**。原工具栏 / `Ctrl+O` / 空状态按钮 / 拖放仍执行「加入当前工程」。
 - 两个折叠状态写入 `PREFS_KEY`（`workspaceTreeOpen / projectTreeOpen`），`applyPanelState → syncProjectChrome` 应用类名与 `aria-expanded`。工程行始终存在，`#tree-empty` 仅在无模型时显示；`#file-tree` 增量仍由 `renderTree()` 重绘，其眼睛图标 / `hidden` 样式由**活动视口**的显隐决定。
 
 桌面壳侧：`launchFiles: Map<webContents.id, string[]>` 替代单字符串；`app:getLaunchFiles` 返回并消费该窗口的路径数组，`start()` 逐个 `openPath`（`app:getLaunchFile` 保留兼容）。`dialog:pickObjPaths` 只负责多选返回路径，`window:newProject` 接收可选 `filePaths` 数组（默认空 → Ctrl+N 空工程）；preload / `DesktopBridge` 增加 `getLaunchFiles`、`pickObjPathsForNewProject` 并让 `newProjectWindow(filePaths?)` 透传。Electron 实测以两个 OBJ 调用桥接创建新窗口，新窗口同时载入两模型、原窗口仍为空；浏览器端 E2E 通过真实文件选择 / 弹出窗口路径覆盖同样语义。
@@ -494,3 +494,28 @@ interface PaneDisplay extends DisplaySettings {
 - 删除 `#all-hidden` 遮罩、`#btn-show-all` 按钮与 `.all-hidden*` CSS；`syncWelcomeState` 不再切换任何全隐提示，`showAllModels()` 删除。全部隐藏时 `#welcome.hidden` 仍为 true（有模型）、空场景正常绘制背景 / 参考网格、pane stats triangles=0，没有 modal / 遮罩；在工程树中点击眼睛图标重新显示模型即可。
 - 问题根因：`syncSceneBounds()` 在无可见模型时曾调用 `camera.setSceneBounds([0,0,0], 1)`，`setSceneBounds` 又调用 `setSceneRadius(1)`，把深度缩放后的距离钳到 `5e-6`（若原场景半径 < 1，原下限更小）；重新显示时场景半径恢复、但距离已改变。现在 `syncSceneBounds` 对无可见模型的 pane **跳过** `setSceneBounds`，保留上次边界；`OrbitCamera.setSceneBounds()` 只更新 `sceneCenter / sceneRadius` 并 `updateClip()`，不调用 `setSceneRadius`，因此不改写 `minDistance / maxDistance`，不钳制 `distance`，也不动 target / yaw / pitch。`fit()` / 载入 / 移除仍走 `setSceneRadius` / `fit` 更新保护值与边界；用户按 `F` / `R` 仍会显式重新适应。
 - E2E 回归使用正交深缩放 45 档后的 1e-8 薄片（distance ≈ 3.6e-6，低于 old fallback `5e-6`）：隐藏前、全部隐藏后、重新显示后比较相机 `distance / target / yaw / pitch / near / far / minDistance / maxDistance / sceneCenter / sceneRadius / projection` 全部一致；隐藏中确认无 `#all-hidden` / `#btn-show-all`、`triangles=0`、welcome 仍隐藏。`tests/camera.test.ts` 新增 `setSceneBounds` 不钳制极近相机、不改缩放保护、不改变位姿的单元断言（总计 26 项单测）。E2E 总计 119 项。
+
+## 20. v0.5.0 改动：模型文案、文件树、自定义 RGB、交互细节
+
+### 20.1 删除示例入口、所有用户措辞改用“模型”
+
+- `SAMPLE_URL` / `loadSample()` / `?sample=1` 启动分支 / `btn-welcome-sample` 绑定 / `loadSample` menu action / LoadBufferOptions.sample / addRecent 的 sample 过滤全部删除；`index.html` 欢迎页的「载入示例」按钮与 `src/ui/menus.ts` 的「载入示例模型」一并删除。欢迎页只剩「打开网格模型」主按钮与一行拖放提示；示例文件 `public/samples/*.obj` 仍作为 E2E / 截图脚本的测试夹具，不再在应用内作为入口。
+- 用户可见文案统一：`打开模型` / `打开网格模型` / `打开模型文件` / `添加模型到当前工程` / `新建工程并打开模型…` / `松开以载入模型` / `支持一次拖入多个模型文件`；原生 `dialog:openObj` / `dialog:pickObjPaths` 标题与过滤器为「打开模型」「新建工程 — 选择模型」「网格模型 (*.obj)」。拾取详情、复制详情、帮助 / 关于 / 数据精度弹窗里不再有 OBJ 字面；例如「独立点元（p）」「网格顶点（v）」「顶点 v…（0 基内部索引 …）」「模型面 / 顶点 / 线段索引(1基)」「原模型多边形边界边」。树节点的副标题是「网格模型 · 统计」。内部文件名 / IPC / worker 名仍为实现标识，不在界面显示。当前实际导入器仍只接受 `.obj`（文案说明当前支持的模型格式为 .obj；STL / OFF / OSG 导入未在本轮实现）。
+- E2E 新增可见文字扫描：加载模型后 `document.body.innerText`（大小写敏感匹配大写 `OBJ`，避免误伤 `.obj` 扩展名）与所有 `[title]/[aria-label]` 均不再出现旧 OBJ 称谓；欢迎页 / 文件菜单无「载入示例」，`#btn-welcome-sample` 不存在。
+
+### 20.2 文件树悬停文件名与文字收束
+
+- `renderTree()` 在 `.tree-model` 与 `.tree-row` 上设置 `title="${escapeAttr(model.name)}"`（模型 basename 含扩展名的完整文件名），删除旧的 `title="单击选择 · 双击聚焦此模型"`；展开子行没有自己的 title 时会继承该完整文件名，眼睛 / 移除等按钮仍保留各自的操作提示。模型副标题从 `OBJ · …` 改为 `网格模型 · …`。
+- 溢出修复：`.tree-model` 增 `min-width:0; overflow:hidden`；`.tree-row` / `.model-label` / `.tree-kids` / `.tree-objects` 加 `min-width:0` 与裁切；`.tree-kids` 左右边距从 23/6 调为 18/4、gap 6→4；`.tree-sub-row > span:not(.tree-sub-count)` 与 `.tree-object-name` 具备 `flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap`；`.tree-sub-count` 固定不收缩、最多 55% 宽度并省略；`.tree-object-count` 最多 52% 并省略；`.model-sub` 加 `max-width:100%`。这解决展开详情 / 对象行右侧统计在窄栏被节点内边界截断的问题，同时长文件名主标题保留省略号而非溢出。E2E 用 40+ 字符的中英混合长文件名、缩窄到 1240px（左侧 224px 媒体查询）检查所有子元素都落在 `.tree-model` 边界内、面板无横向滚动、标题 / 子标签 computed `text-overflow:ellipsis`。
+
+### 20.3 自定义 RGB 色卡窗口
+
+- HTML 新增独立 `#color-picker-backdrop`（z-index 650，独立于通用 modal）：`.cp-header`（标题 + 上下文）、`#cp-sv`（饱和度 / 明度色域 + `#cp-sv-knob`）、`#cp-hue`、`#cp-preview` / `#cp-preview-old`（新 / 当前）、`#cp-r/#cp-g/#cp-b`（0–255）、`#cp-hex`（#RRGGBB）、`#cp-card-grid`（18 个色卡）、`#cp-cancel/#cp-ok`。`COLOR_CARDS` 是 18 个中性 + 彩色预设。
+- 纯函数 `rgbFromHex / hexFromRgb / rgbToHsv / hsvToRgb` 做转换。`colorPicker: {target:'model'|'background', original, hsv}` 与 `colorPickerReturnFocus`。`syncColorPickerUi()` 更新色域背景 `--cp-hue`、knob 的 left/top、色相条、双预览、RGB / HEX 字段及活动色卡；`cp-hue` / 色域 pointerdown+move 拖动 / 数字输入 / HEX 输入（6 位即时、3 位在 change 展开）/ 色卡点击都同步所有表示。数值字段聚焦时只跳过重写该字段，blur 时归一化；`bindColorPicker()` 一次绑定。
+- 入口：`initSwatches()` 给模型颜色与检查器背景色卡后各追加一个 `.swatch.color-custom`（conic 彩色圆 + palette 图标）；分别调用 `openColorPicker('model')` / `openColorPicker('background')`。工具栏背景浮层的 `custom-bg-row` 改成 `#btn-bg-custom` 按钮（去掉原生 `<input type=color>`），同样打开取色窗口并关闭浮层。当前颜色不是预设时，自定义色块加 `.active` 环；预设激活逻辑照旧。
+- 取色确定后分别调用 `setActiveModelColor(hex)`（仅当前视口 → `display.colors.set(modelId, hex)`）或 `setBackground(hex)`（当前 pane 背景并持久偏好）；取消 / Esc / 点击遮罩不改颜色。`onKeyDown` 最顶部先处理取色窗口 Escape（即使焦点在输入框）；打开时禁止其它全局快捷键。取色窗口与模型 / 视口背景都按当前活动视口作用。E2E 覆盖 RGB、色卡、色相条 + 色域拖动、HEX、确定 / 取消、背景浅色类、自定义色块激活、输入框内 Esc。
+
+### 20.4 检查器底部与右键解锁
+
+- 删除 `index.html` 中 `.load-meta` 整块（`#stat-load` / `#stat-size`）、`renderModelInfo()` 对两者的所有写入与空态字段、以及 `.load-meta` CSS。右侧模型卡片现在结束在包围盒尺寸；不再显示载入 / 解析耗时或文件大小。
+- `finishPointer` 在 `!d.moved && d.button === 2` 时若 `state.locked` 则调用 `unlockSelection()`；`d.moved` 的右键拖动仍按 `pan` 处理并返回（不清锁）。单击空处的既有 `handleViewportSelection(null)` 也仍会解锁。`pick-empty` 提示改为「悬停读取，单击锁定，Esc 或右键单击解除」；快捷键弹窗加入「右键单击（已锁定时）→ 解除拾取锁定」。E2E 在锁定时检查右键单击 / Esc 解锁、以及锁定状态下右键拖动平移后仍保持锁定再用「解除锁定」按钮清除。

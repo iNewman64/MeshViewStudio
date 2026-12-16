@@ -1,6 +1,6 @@
 # 精度设计与验证
 
-本页记录 MeshView Studio 0.4.1 在高精度查看上的具体约束、误差来源与验证用例（精度与缩放边界自 v0.2.0 起保持；v0.4.0 新增正交投影的线性深度约束，v0.4.1 修正可见性切换不再钳制相机距离）。实现细节见 [ARCHITECTURE.md](ARCHITECTURE.md#5-场景gpu-与坐标精度) 与 [v0.2 增量设计](ARCHITECTURE.md#165-视图裁剪与缩放安全边界)。
+本页记录 MeshView Studio 0.5.0 在高精度查看上的具体约束、误差来源与验证用例（精度与缩放边界自 v0.2.0 起保持；v0.4.0 新增正交投影的线性深度约束，v0.4.1 修正可见性切换不再钳制相机距离；v0.5.0 为界面 / 取色 / 交互改动，不改变数值内核）。实现细节见 [ARCHITECTURE.md](ARCHITECTURE.md#5-场景gpu-与坐标精度) 与 [v0.2 增量设计](ARCHITECTURE.md#165-视图裁剪与缩放安全边界)。
 
 ## 需求对应的验证结论
 
@@ -131,7 +131,7 @@ npm test
   - `setSceneBounds`（仅可见性变化调用）不钳制深度缩放后的距离、不修改 `minDistance / maxDistance`，target / yaw / pitch 也不变；重新设定同一场景边界后位姿仍一致。
 - `tests/edgeTopology.test.ts`（3）：两个四边形拼片的唯一三角边计数、共享边邻接 [0,1]、边界 vs 对角线标记、单面开边界与顶点云空拓扑。
 
-### E2E 回归（119 项，硬件与 SwiftShader 双后端）
+### E2E 回归（137 项，硬件与 SwiftShader 双后端）
 
 ```powershell
 npm run test:e2e
@@ -155,7 +155,7 @@ $env:MESHVIEW_GPU = 'swiftshader'; npm run test:e2e
 
 ### SwiftShader 结果
 
-2026-12-16 使用 `MESHVIEW_GPU=swiftshader npm run test:e2e` 运行完整的 119 项套件，结果 **119/119 通过**（归档日志 [reports/e2e-swiftshader.log](reports/e2e-swiftshader.log)，归档报告 [reports/e2e-swiftshader.json](reports/e2e-swiftshader.json)）。测试包括 45 档薄片缩放与翻转后下层拾取，以及 v0.2 的背面补光像素阈值、网格边拾取、视图分割、工程多开，v0.3 的中键双击适应视图与 v0.4 的正交投影 / 工作区工程树 / 按视口显示 / v0.4.1 的点击选视口与显隐位姿。SwiftShader 在旧的 `1e-6R` 下限处仍会出现大片灰色背面，因此最终把统一安全下限提高到 `5e-6R`（`precision-tetra` 的极限放大停在 4.15e-6 并通过 96×64 连续表面检查）。软件光栅与硬件 D3D11 的结果均表明“1e-8 薄片在极端缩放下显示正确”不依赖某一家 GPU 实现。
+2026-12-16 使用 `MESHVIEW_GPU=swiftshader npm run test:e2e` 运行完整的 137 项套件，结果 **137/137 通过**（归档日志 [reports/e2e-swiftshader.log](reports/e2e-swiftshader.log)，归档报告 [reports/e2e-swiftshader.json](reports/e2e-swiftshader.json)）。测试包括 45 档薄片缩放与翻转后下层拾取，以及 v0.2 的背面补光像素阈值、网格边拾取、视图分割、工程多开，v0.3 的中键双击适应视图，v0.4 的正交投影 / 工作区工程树 / 按视口显示，v0.4.1 的点击选视口 / 显隐位姿与 v0.5.0 的模型措辞 / 文件树 / 自定义 RGB 取色 / 右键解锁。SwiftShader 在旧的 `1e-6R` 下限处仍会出现大片灰色背面，因此最终把统一安全下限提高到 `5e-6R`（`precision-tetra` 的极限放大停在 4.15e-6 并通过 96×64 连续表面检查）。软件光栅与硬件 D3D11 的结果均表明“1e-8 薄片在极端缩放下显示正确”不依赖某一家 GPU 实现。
 
 ### 已知数值边界
 
