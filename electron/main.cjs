@@ -24,7 +24,7 @@ protocol.registerSchemesAsPrivileged([
 
 /** All project windows are peers; scenes live independently in each renderer process. */
 const windows = new Set();
-/** Initial OBJ path handed once to each freshly created window. */
+/** Initial OBJ path(s) handed once to each freshly created window. */
 const launchFiles = new Map();
 let initialLaunchFile = '';
 
@@ -141,7 +141,10 @@ function createWindow(fileToOpen = '') {
 
   windows.add(win);
   const wcId = win.webContents.id;
-  launchFiles.set(wcId, fileToOpen || '');
+  const files = (Array.isArray(fileToOpen) ? fileToOpen : [fileToOpen]).filter(
+    (file) => typeof file === 'string' && file.length > 0,
+  );
+  launchFiles.set(wcId, files);
   win.on('closed', () => {
     windows.delete(win);
     launchFiles.delete(wcId);
@@ -172,7 +175,7 @@ app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   if (!isDev) await registerAppProtocol();
   registerIpc();
-  createWindow(initialLaunchFile);
+  createWindow(initialLaunchFile ? [initialLaunchFile] : []);
   initialLaunchFile = '';
 });
 
@@ -229,14 +232,38 @@ function registerIpc() {
   });
 
   ipcMain.handle('app:getLaunchFile', (event) => {
-    const file = launchFiles.get(event.sender.id) || '';
+    const file = (launchFiles.get(event.sender.id) || [])[0] || '';
     launchFiles.delete(event.sender.id);
     return file;
   });
 
-  ipcMain.handle('window:newProject', (event) => {
+  ipcMain.handle('app:getLaunchFiles', (event) => {
+    const files = launchFiles.get(event.sender.id) || [];
+    launchFiles.delete(event.sender.id);
+    return files;
+  });
+
+  ipcMain.handle('dialog:pickObjPaths', async (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win) return [];
+    const result = await dialog.showOpenDialog(win, {
+      title: '新建工程 — 选择 OBJ 网格',
+      buttonLabel: '在新工程窗口打开',
+      properties: ['openFile', 'multiSelections'],
+      filters: [
+        { name: 'Wavefront OBJ (*.obj)', extensions: ['obj'] },
+        { name: '所有文件', extensions: ['*'] },
+      ],
+    });
+    return result.canceled ? [] : result.filePaths;
+  });
+
+  ipcMain.handle('window:newProject', (event, filePaths) => {
     const parent = BrowserWindow.fromWebContents(event.sender);
-    const win = createWindow('');
+    const files = Array.isArray(filePaths)
+      ? filePaths.filter((file) => typeof file === 'string' && file.length > 0).map((file) => path.resolve(file))
+      : [];
+    const win = createWindow(files);
     if (parent) {
       const [px, py] = parent.getPosition();
       win.setPosition(px + 34, py + 34);

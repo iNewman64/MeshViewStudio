@@ -1,6 +1,6 @@
 # MeshView Studio 架构说明
 
-版本 0.3.0 · 只读高精度查看版
+版本 0.4.0 · 只读高精度查看版
 
 ## 1. 设计目标
 
@@ -10,7 +10,7 @@ MeshView Studio 的第一版要在桌面端把三件事做扎实：
 2. **显示准确**：从 `1e+30` 到 `1e-30` 的几何数量级、`1e-8` 的超薄层间距、10 位小数坐标显示都不失真；GPU 画面与 CPU 拾取严格对齐。
 3. **便于演化**：解析、数据契约、拾取、相机、渲染、UI 与桌面壳解耦，编辑 / 处理菜单作为显式预留接口存在，不把“查看器”写死成最终形态。
 
-非目标（v0.3.0）：网格修改内核、贴图渲染、PLY / STL、多选、撤销栈与工程文件。
+非目标（v0.4.0）：网格修改内核、贴图渲染、PLY / STL、多选、撤销栈与工程文件。
 
 ## 2. 总览
 
@@ -307,7 +307,7 @@ far    = D + max(fitPad, 12 * D)
 - 所有按钮均为真实 `<button>`，带 `title / aria-label`；`view-switch` 与开关使用 `aria-checked`，拾取模式 / 样式使用 `aria-pressed`；菜单弹层 `role=menu / menuitem`。
 - 菜单支持鼠标切换、Esc 关闭、点击外部关闭；编辑 / 处理菜单中预留项明确 `disabled` + “即将推出”徽标 + 说明 note，不伪装成可用命令。
 - 响应式断点：`≤1330px` 隐藏工具栏文字型按钮的标签、缩短菜单提示；`≤1120px` 收紧侧栏与 welcome 视觉；矮窗口按高度缩放 / 隐藏欢迎页 hero，保证操作按钮在 690px 高度仍可见。
-- 浅色背景时 `.viewport-wrap.light-bg` 自动切换 CSS：面包屑改为深色半透明胶囊、悬停十字改为深色描边。
+- 浅色背景时每个 pane 的 `.view-pane.light-bg` 自动切换 CSS：面包屑改为深色半透明胶囊、悬停十字改为深色描边；分割后各视口按自己的背景色决定。
 - `prefers-reduced-motion` 下关闭所有过渡 / 浮动动画。
 - 通知 toast 最多 4 条，可手动关闭；下载 / 复制 / 移除等操作均有明确反馈。
 
@@ -323,7 +323,7 @@ far    = D + max(fitPad, 12 * D)
 
 - 相机 `viewRotationParts` 矩阵 × 向量等于与 basis 的点积；`rayFromScreen` 原点在所有像素一致；`project` 与 `rayFromScreen` 互为逆；`zoomTowardPoint` 保持屏幕坐标不变。
 - E2E 在 1e-8 薄片上先验证俯视读 `z=1e-8`，再以内部像素为锚点连续 45 次滚轮（每档中途读光标处 `gl.readPixels` 与相机距离，镜头缩至 <1e-5 世界单位），断言无背景穿透、读数一直为上层，随后翻转到下方读 `z=0`。
-- E2E 的 90 项检查（v0.3.0）覆盖界面、菜单、文件树、IO 反馈以及新增的背面明暗、网格边拾取、极限缩放回归、视图分割、多窗口独立场景与中键双击适应视图。
+- E2E 的 115 项检查（v0.4.0）覆盖界面、菜单、文件树、IO 反馈以及背面明暗、网格边拾取、极限缩放回归、视图分割、多窗口独立场景、中键双击适应视图、正交投影、工作区 / 工程树与按视口独立显示。
 
 ## 13. 扩展路线图
 
@@ -368,7 +368,7 @@ far    = D + max(fitPad, 12 * D)
 
 ### 16.2 同一窗口的多视口（分割）
 
-`MeshViewApp.panes: ViewPane[]` 代替了单个 camera / picker / renderer 字段。`ViewPane` 包含：独立的 DOM 根（`.view-pane`）、canvas、`MeshRenderer`（独立 WebGL2 上下文）、`OrbitCamera`、`ScenePicker`、当前 stats 与覆盖层引用（axis svg、crumb、stats chip、marker）。app 的 `camera / picker / renderer` getter 指向 `activePaneIndex` 对应的视口，因此既有的菜单 / 工具栏 / 快捷键全部只作用于活动视口；`activePaneIndex` 由 pointerenter / pointerdown 更新，并有细边框标识。渲染循环逐 pane 渲染同一模型列表与同一显示设置，但使用各自相机与 `SelectionOverlay`（全局锁定选择在两个视口都高亮）。
+`MeshViewApp.panes: ViewPane[]` 代替了单个 camera / picker / renderer 字段。`ViewPane` 包含：独立的 DOM 根（`.view-pane`）、canvas、`MeshRenderer`（独立 WebGL2 上下文）、`OrbitCamera`、`ScenePicker`、当前 stats 与覆盖层引用（axis svg、crumb、stats chip、marker）。app 的 `camera / picker / renderer` getter 指向 `activePaneIndex` 对应的视口，因此既有的菜单 / 工具栏 / 快捷键全部只作用于活动视口；`activePaneIndex` 由 pointerenter / pointerdown 更新，并有细边框标识。渲染循环逐 pane 渲染同一模型列表，但使用各自相机、各自显示设置（v0.4.0 起）与 `SelectionOverlay`（全局锁定选择在两个视口都高亮）。
 
 `view-grid` 用 CSS Grid 排列两个 pane：`.split-h` 是两行（上下），`.split-v` 是两列（左右）。新 pane 复制创建时活动 pane 的相机（`OrbitCamera.copyFrom`），随后独立。`makePane` 会为新 picker 重新登记场景模型，并注入 app 持有的 `bvhData` / `edgeData` Map 的引用结果（BVHIndex 只包装同一份 typed array，不复制节点；每个视口只重建自己的屏幕桶）。workers 只启动一套；结果到达后通过 `for pane` 分发给全部 picker。`取消视图分割` 移除第二 pane DOM，释放其 WebGL 上下文；相机布局不写入偏好。激活第二视口后，F / R / 视图预设作用于它；两个视口都能面 / 点 / 边拾取，写入同一个工程全局的 locked / hover 状态。
 
@@ -430,4 +430,54 @@ pointerdown 早先已调用 `setActivePane(pane.index)`，因此分割视图下�
 
 ### 17.3 分发：快速 ZIP 取代每次自解压
 
-新增 `scripts/package-fast.mjs` / `npm run pack:fast`：先 `npm run pack:dir`，在 `release/win-unpacked` 写入 `使用说明.txt`，再 `Compress-Archive -CompressionLevel Optimal` 生成 `release/MeshView-Studio-0.3.0-x64-fast.zip`（130.2 MB，解压后约 400 MB）。用户解压一次后直接运行 `MeshView Studio.exe`；不再有 portable NSIS 每次启动的 `RMDir /r` → 解压 → 退出清理步骤。原 `pack:portable` 保留作临时单文件用途。`scripts/bench-startup.mjs` / `npm run bench:startup` 通过 CDP 轮询 `app://bundle` 页面目标与 `window.__meshview` 测量 target / app-ready 时间并保存 `test-results/startup.json`。详细实测与误差来源见 [STARTUP.md](STARTUP.md)。
+新增 `scripts/package-fast.mjs` / `npm run pack:fast`：先 `npm run pack:dir`，在 `release/win-unpacked` 写入 `使用说明.txt`，再 `Compress-Archive -CompressionLevel Optimal` 生成 `release/MeshView-Studio-0.4.0-x64-fast.zip`（约 130 MB，解压后约 400 MB）。用户解压一次后直接运行 `MeshView Studio.exe`；不再有 portable NSIS 每次启动的 `RMDir /r` → 解压 → 退出清理步骤。原 `pack:portable` 保留作临时单文件用途。`scripts/bench-startup.mjs` / `npm run bench:startup` 通过 CDP 轮询 `app://bundle` 页面目标与 `window.__meshview` 测量 target / app-ready 时间并保存 `test-results/startup.json`。详细实测与误差来源见 [STARTUP.md](STARTUP.md)。
+
+## 18. v0.4.0 增量：正交投影、工作区 / 工程树、按视口显示
+
+### 18.1 正交 / 透视投影（每视口独立）
+
+`OrbitCamera.projection: 'perspective' | 'orthographic'` 默认 `perspective`。`projectionMatrix(out, unit)` 在正交模式下取 `halfHeight = distance * tan(fovY/2)`、`halfWidth = halfHeight * aspect`，矩阵 `m[15] = 1`（透视是 `m[11] = -1`）；即正交视口在枢轴平面的画面高度与当前透视完全相同，切换投影只改变投影方式，不改变 `distance / target / yaw / pitch`，因此目标的位置与显隐大小不跳变。`copyFrom` 会复制投影方式，分割时第二视口继承当前视口的投影，之后 `setProjection()` 只改活动视口。
+
+投影与拾取统一：
+
+- `project()` 正交分支以 `distance * tanHalf` 为分母（不再除以每点的 viewZ）；深度仍返回 `D + dot(rel, forward)`，只用于前后排序 / 遮挡与 near 判断。
+- `rayFromScreen(x,y)` 正交分支返回平行于 `forward` 的射线；每条射线起点在通过 target 的像平面上，按 NDC × halfWidth / halfHeight 平移。透视分支保持固定相机原点 + 每像素方向。
+- `rayThroughPoint(p)` 供顶点 / 线段 / 网格边遮挡测试复用：透视从相机原点指向 p；正交从 p 沿平行投影反推的像平面起点出发、方向为 `forward`。`ScenePicker` 的 `ScreenVertexIndex`、`ScreenEdgeIndex`、`linePick`、`meshEdgePick` 使用同一个 `ortho ? D*tan : depth*tan` 投影分母与 `rayThroughPoint` 遮挡，面拾取直接使用 `rayFromScreen` 的平行射线。
+- 缩放 / 平移沿用同一公式：`panBy` 的 `2D·tan(fovY/2)/H` 正好等于正交半高 / 像素；滚轮仍先 `pickAt` 真实表面点，再沿光标射线 `zoomTowardPoint`，在正交下同样保持拾取点位于原光标处。`minDistance` / `maxDistance` 上下限与 `fit` / `resetView` 共用。
+
+深度裁剪是正交特有的改动：透视的 near 越近、深度分辨率越高；正交是线性深度，范围过宽会在极深缩放时让 `1e-8` 两层发生 z-fighting。`updateClip()` 在正交时使用围绕相机枢轴的紧凑线性 slab：
+
+```
+halfDepth = max(0.75 D, min(1.25 R + targetOffset, 3 D))
+near      = max(D - halfDepth, 0.01 D)
+far       = D + halfDepth
+```
+
+缩到较远时 `halfDepth` 仍覆盖完整可见场景（含离轴枢轴偏移），深缩放时收窄为约 `3D`，使得 `1e-8` 层间隔在 24 位深度缓冲下仍可分辨。相机切回透视时 `near/far` 恢复原透视公式。单元测试锁定正交矩阵的 near/far 映射、`project/rayFromScreen` 往返、`rayThroughPoint` 平行线、正交下光标锚定缩放、场景覆盖与深缩放深度步长；E2E 验证菜单 / `O` 切换、面 / 顶点 / 网格边拾取、紧 slab 下 45 档薄片缩放仍读到 `z=1e-8`、分割后只切换一个视口。
+
+### 18.2 工作区 → 工程 → 模型树
+
+左侧面板现在是三级结构的可折叠树：
+
+- **工作区根行**：标题 `工作区` 前的 chevron（`btn-workspace-toggle`）切换 `state.workspaceTreeOpen`；折叠时 `#left-panel.workspace-collapsed #workspace-tree-body { display:none }`，保留标题行与 `+`。工作区行的 `+`（同样在文件菜单 `新建工程并打开 OBJ…`）打开 `dialog:pickObjPaths` 原生多选文件对话框；选中后调用 `newProjectWindow(paths)` → IPC `window:newProject` 在新 BrowserWindow 中打开，每个选中路径在**新窗口**里顺序载入；当前窗口不动。浏览器预览走同语义的 fallback：`file-input` 选文件后 `window.open`，新窗口通过同源 `postMessage` 注册 ready，再接收结构化克隆的 `File[]` 并调用 `loadBrowserFiles`。
+- **工程行**：`btn-rename-project` 或双击 `#project-name` 打开 `#project-name-input` 内联编辑；Enter / blur 提交，Esc 取消，空名称保持原名。`state.projectName` 同步 `#title-doc`、`document.title` 与每个 pane 的 `.vp-crumb`；工程名仅属于当前窗口会话，不写入共享偏好。`btn-project-toggle` 切换 `state.projectTreeOpen`，`#tree-shell.project-collapsed #project-models { display:none }`。行的 `+`（`btn-add-project`）调用与原「打开 OBJ」相同的 `openFileDialog → loadPathEntries`，把 OBJ **加入当前工程窗口**。原工具栏 / `Ctrl+O` / 空状态按钮 / 拖放仍执行「加入当前工程」。
+- 两个折叠状态写入 `PREFS_KEY`（`workspaceTreeOpen / projectTreeOpen`），`applyPanelState → syncProjectChrome` 应用类名与 `aria-expanded`。工程行始终存在，`#tree-empty` 仅在无模型时显示；`#file-tree` 增量仍由 `renderTree()` 重绘，其眼睛图标 / `hidden` 样式由**活动视口**的显隐决定。
+
+桌面壳侧：`launchFiles: Map<webContents.id, string[]>` 替代单字符串；`app:getLaunchFiles` 返回并消费该窗口的路径数组，`start()` 逐个 `openPath`（`app:getLaunchFile` 保留兼容）。`dialog:pickObjPaths` 只负责多选返回路径，`window:newProject` 接收可选 `filePaths` 数组（默认空 → Ctrl+N 空工程）；preload / `DesktopBridge` 增加 `getLaunchFiles`、`pickObjPathsForNewProject` 并让 `newProjectWindow(filePaths?)` 透传。Electron 实测以两个 OBJ 调用桥接创建新窗口，新窗口同时载入两模型、原窗口仍为空；浏览器端 E2E 通过真实文件选择 / 弹出窗口路径覆盖同样语义。
+
+### 18.3 分割视图的显示状态归属
+
+v0.4 把原先 `AppState` 的 `style / wireOverlay / showGrid / backlight / backgroundColor / pointSize` 移入每个 `ViewPane.display: PaneDisplay`：
+
+```ts
+interface PaneDisplay extends DisplaySettings {
+  hidden: Set<string>;              // 在此视口隐藏的模型 id
+  colors: Map<string, string>;      // 此视口的模型颜色覆盖（缺省用模型基础色）
+}
+```
+
+- `displayPrefs` 保存启动偏好，主 pane 的 `newDisplay()` 以它为初值；`createSecondaryPane()` 以当前活动 pane 的 `display` 克隆（`hidden` / `colors` 深拷贝），因此分割瞬间两个视口外观相同，之后各自独立。`app.display` getter 指向活动 pane（renderer 初始化前的同步 UI 回退到 `displayPrefs` 的临时视图，不抛错）。
+- `setStyle / toggleDisplay / setBackground / setActiveModelColor / toggleModelVisibility / showAllModels` 只改 `display`（活动 pane）；`savePrefs()` 把活动 pane 的显示偏好写入窗口共享偏好（下次启动 / 新窗口的默认显示），并不影响其它 pane。`syncDisplayControls / syncBackgroundControls / renderTree / renderModelInfo / menuState / getState` 均读取活动 pane。浅色背景的 DOM 类从 `.viewport-wrap` 改到每个 pane 的 `.view-pane.light-bg`，对应 CSS 已按 pane 重定向。
+- 渲染 / 拾取仍拿到完整模型列表，不因隐藏而 dispose 某 pane 的 GPU 缓冲；`paneModels(pane)` 生成浅拷贝，仅把 `visible` 与 `color` 替换为该 pane 的设置（无覆盖时直接复用原对象）。`renderNow` 对每个 pane 使用 `renderSettings(pane)` 与其自己的模型状态；`ScenePicker.pick` 继续按 `model.visible` 过滤，颜色覆盖只影响渲染。`isModelVisible / modelColor / paneHasVisible(pane)` 与 `paneModels` 是唯一入口，旧的 `model.visible` 全局切换不再直接使用。
+- 视口可见性参与场景与相机边界：`visibleBounds(pane)`、`syncSceneBounds()`、载入模型时的 `hadVisible` 记录（逐 pane）、移除 / `fitModel` / after-removal 都按各自可见集合处理。隐藏活动 pane 的某个模型时若它是 locked 模型会清掉全局锁；全局 locked 图钉在可见该模型的 pane 中继续投影显示。
+- `setActivePane` 现在调用 `syncAllUi()`，所以点击 / 悬停切换视口后，工具栏样式、叠加、背景、投影按钮、工程树眼睛 / 隐藏状态、检查器色块与菜单勾选都会切换为那个 pane 的显示状态；`syncAllUi` 已挂接在两个 pane 共用的事件上。`getState()` 增加 `paneDisplays[]` / `paneStats[]` / `visibleModelIds` / `orthographic` 供 E2E 验证独立状态，同时保留原有的活动 pane 字段（`style / backgroundColor / ...`）以兼容旧断言。

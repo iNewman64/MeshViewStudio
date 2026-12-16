@@ -139,4 +139,90 @@ describe('OrbitCamera', () => {
     expect(cam.near).toBeLessThanOrEqual(3.7 - 1);
     expect(cam.far).toBeGreaterThanOrEqual(3.7 + 1);
   });
+
+  it('orthographic projection preserves framing at the target and uses parallel screen rays', () => {
+    const cam = new OrbitCamera();
+    cam.resetView([0.5, -0.25, 0.125], 2, 16 / 9);
+    const distance = cam.distance;
+    const target = [...cam.target];
+    cam.setProjection('orthographic');
+    expect(cam.distance).toBe(distance);
+    expect(cam.target).toEqual(target);
+
+    const m = cam.projectionMatrix(new Float32Array(16), 1);
+    expect(m[15]).toBe(1);
+    expect(Math.abs(m[11])).toBeLessThan(1e-9);
+    expect(Math.abs(m[3])).toBeLessThan(1e-9);
+    const zNear = m[10] * -cam.near + m[14];
+    const zFar = m[10] * -cam.far + m[14];
+    expect(zNear).toBeCloseTo(-1, 5);
+    expect(zFar).toBeCloseTo(1, 5);
+
+    const w = 1600;
+    const h = 900;
+    const center = cam.project(target, w, h);
+    expect(center.x).toBeCloseTo(w / 2, 6);
+    expect(center.y).toBeCloseTo(h / 2, 6);
+    const b = cam.basis();
+    const halfWidthAtTarget = distance * Math.tan(cam.fovY / 2) * cam.aspect;
+    const rightEdge = [0, 1, 2].map((i) => target[i] + b.right[i] * halfWidthAtTarget);
+    expect(cam.project(rightEdge, w, h).x).toBeCloseTo(w, 4);
+
+    const left = cam.rayFromScreen(120, 180, w, h);
+    const right = cam.rayFromScreen(w - 70, h - 90, w, h);
+    expect(left.dir).toEqual(right.dir);
+    expect(right.dir[0]).toBeCloseTo(b.forward[0], 12);
+    expect(right.dir[1]).toBeCloseTo(b.forward[1], 12);
+    expect(right.dir[2]).toBeCloseTo(b.forward[2], 12);
+    const onRay = [0, 1, 2].map((i) => left.origin[i] + left.dir[i] * distance * 0.37);
+    const p = cam.project(onRay, w, h);
+    expect(p.x).toBeCloseTo(120, 5);
+    expect(p.y).toBeCloseTo(180, 5);
+
+    // A point ray starts on the image plane through the target and is parallel to forward.
+    const arbitrary: [number, number, number] = [0.9, 0.2, -0.4];
+    const through = cam.rayThroughPoint(arbitrary);
+    expect(through.dir).toEqual(right.dir);
+    const along = cam.project([arbitrary[0] + through.dir[0] * 0.42, arbitrary[1] + through.dir[1] * 0.42, arbitrary[2] + through.dir[2] * 0.42], w, h);
+    const original = cam.project(arbitrary, w, h);
+    expect(along.x).toBeCloseTo(original.x, 5);
+    expect(along.y).toBeCloseTo(original.y, 5);
+
+    // Orthographic dolly along the cursor ray keeps the picked point under the cursor.
+    const before = cam.project(arbitrary, w, h);
+    for (const factor of [0.6, 0.4, 0.2]) {
+      cam.zoomTowardPoint(factor, arbitrary);
+      const after = cam.project(arbitrary, w, h);
+      expect(after.x).toBeCloseTo(before.x, 4);
+      expect(after.y).toBeCloseTo(before.y, 4);
+    }
+  });
+
+  it('orthographic clipping covers the visible scene and keeps enough linear depth resolution when zoomed in', () => {
+    const cam = new OrbitCamera();
+    cam.resetView([0, 0, 0], 1, 16 / 9);
+    cam.setProjection('orthographic');
+    expect(cam.near).toBeLessThanOrEqual(cam.distance - 1 + 1e-9);
+    expect(cam.far).toBeGreaterThanOrEqual(cam.distance + 1 - 1e-9);
+
+    // Same off-centre scene as the perspective regression above: the axis-aligned scene
+    // spans depth [2.8, 4.8] from the camera.
+    cam.fit([0, 0, 0], 1, 1);
+    cam.yaw = 0;
+    cam.pitch = 0;
+    cam.distance = 2;
+    cam.target = [1.8, 0, 0];
+    cam.updateClip();
+    expect(cam.near).toBeLessThanOrEqual(2.8 + 1e-9);
+    expect(cam.far).toBeGreaterThanOrEqual(4.8 - 1e-9);
+
+    // At the deep-zoom floor, a linear 24-bit depth buffer must still separate 1e-8 layers.
+    cam.resetView([1e9, -1e9, 0], Math.SQRT1_2, 866 / 785);
+    cam.setProjection('orthographic');
+    cam.distance = Math.SQRT1_2 * 5e-6;
+    cam.updateClip();
+    const depthStep = (cam.far - cam.near) / 2 ** 24;
+    expect(depthStep).toBeLessThan(1e-8);
+    expect(cam.far - cam.near).toBeLessThan(1e-4); // zoomed-in slab no longer covers the full scene
+  });
 });

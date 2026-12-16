@@ -153,10 +153,12 @@ export interface DesktopBridge {
   openObjDialog(): Promise<OpenFileEntry[]>;
   readObjPath(path: string): Promise<OpenFileEntry>;
   getLaunchFile(): Promise<string>;
+  getLaunchFiles(): Promise<string[]>;
+  pickObjPathsForNewProject(): Promise<string[]>;
   savePng(bytes: Uint8Array, defaultName: string): Promise<{ saved: boolean; path?: string; error?: string }>;
   writeClipboard(text: string): Promise<boolean>;
   getPathForFile(file: File): string;
   getAppInfo(): Promise<{ version: string; electron: string; chrome: string; node: string; platform: string }>;
-  /** Opens a fresh, independent project window. */
-  newProjectWindow(): Promise<boolean>;
+  /** Opens a fresh, independent project window, optionally preloaded with OBJ paths. */
+  newProjectWindow(filePaths?: string[]): Promise<boolean>;
 }

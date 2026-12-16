@@ -1703,14 +1703,14 @@ html:not(.is-desktop) .titlebar {
   background: rgba(226, 251, 248, 0.85);
 }
 
-.viewport-wrap.light-bg .vp-marker.hover {
+.view-pane.light-bg .vp-marker.hover {
   border-color: rgba(11, 35, 40, 0.92);
   background: rgba(255, 255, 255, 0.28);
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.7), 0 0 14px rgba(20, 79, 88, 0.28);
 }
 
-.viewport-wrap.light-bg .vp-marker.hover::before,
-.viewport-wrap.light-bg .vp-marker.hover::after {
+.view-pane.light-bg .vp-marker.hover::before,
+.view-pane.light-bg .vp-marker.hover::after {
   background: rgba(8, 35, 40, 0.9);
 }
 
@@ -3522,20 +3522,20 @@ html:not(.is-desktop) .titlebar {
   font-size: 11px;
 }
 
-.viewport-wrap.light-bg .welcome h1 {
+.view-pane.light-bg .welcome h1 {
   color: #20303f;
 }
 
-.viewport-wrap.light-bg .welcome p,
-.viewport-wrap.light-bg .welcome-hint {
+.view-pane.light-bg .welcome p,
+.view-pane.light-bg .welcome-hint {
   color: #536878;
 }
 
-.viewport-wrap.light-bg .welcome-icon {
+.view-pane.light-bg .welcome-icon {
   color: #486471;
 }
 
-.viewport-wrap.light-bg .vp-crumb {
+.view-pane.light-bg .vp-crumb {
   color: rgba(22, 38, 51, 0.72);
 }
 
@@ -3788,4 +3788,97 @@ html:not(.is-desktop) .titlebar {
   .welcome h1 {
     font-size: 18px;
   }
+}
+
+/* ───────────────── Round 4: workspace → project → models tree ───────────────── */
+.workspace-header {
+  justify-content: flex-start;
+  gap: 5px;
+  padding-left: 8px;
+}
+
+.workspace-header h2 {
+  flex: 1 1 auto;
+}
+
+.workspace-toggle,
+.tree-node-toggle {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #6f859d;
+  cursor: pointer;
+}
+
+.workspace-toggle:hover,
+.tree-node-toggle:hover {
+  background: #1d2b3b;
+  color: #c8d9e9;
+}
+
+.workspace-toggle .icon,
+.tree-node-toggle .icon {
+  transition: transform 0.12s ease;
+}
+
+.workspace-toggle[aria-expanded='false'] .icon,
+.tree-node-toggle[aria-expanded='false'] .icon {
+  transform: rotate(-90deg);
+}
+
+.left-panel.workspace-collapsed #workspace-tree-body {
+  display: none;
+}
+
+.tree-shell.project-collapsed #project-models {
+  display: none;
+}
+
+.tree-project-row {
+  gap: 3px;
+  padding: 0 2px 0 0;
+}
+
+.tree-project-name {
+  cursor: text;
+  border-radius: 4px;
+  padding: 2px 3px;
+}
+
+.tree-project-name:hover {
+  color: #e9f4f8;
+  background: rgba(60, 83, 107, 0.25);
+}
+
+.tree-project-name-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 23px;
+  padding: 1px 6px;
+  border: 1px solid rgba(124, 215, 205, 0.5);
+  border-radius: 5px;
+  outline: none;
+  background: #0d1722;
+  color: #edf7fa;
+  font: inherit;
+  font-size: 11.5px;
+}
+
+.tree-project-action {
+  width: 22px;
+  height: 23px;
+}
+
+.tree-project-action .icon {
+  display: block;
+}
+
+.tree-project-models {
+  min-width: 0;
 }

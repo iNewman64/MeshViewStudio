@@ -116,6 +116,10 @@
           <button class="tool-btn icon-only" id="btn-reset-view" type="button" title="重置为等轴测视角 (R)">
             <span class="btn-ico" data-icon="reset"></span>
           </button>
+          <button class="tool-btn toggle" id="btn-projection" type="button" title="切换正交 / 透视投影 (O)">
+            <span class="btn-ico" id="btn-projection-icon" data-icon="perspective"></span>
+            <span class="tool-label" id="btn-projection-label">透视</span>
+          </button>
         </div>
         <div class="tool-spacer"></div>
         <div class="tool-group">
@@ -155,25 +159,31 @@
 
       <main class="workspace" id="workspace">
         <aside class="panel left-panel" id="left-panel" aria-label="工作区与文件树">
-          <div class="panel-header">
+          <div class="panel-header workspace-header">
+            <button class="workspace-toggle" id="btn-workspace-toggle" type="button" title="收起或展开工作区树" aria-label="收起或展开工作区树" aria-expanded="true"><span data-icon="chevronDown"></span></button>
             <h2>工作区</h2>
-            <button class="icon-btn" id="btn-add-sidebar" type="button" title="打开 OBJ 文件" aria-label="打开 OBJ 文件"></button>
+            <button class="icon-btn" id="btn-add-sidebar" type="button" title="新建工程并打开 OBJ…（在新窗口）" aria-label="新建工程并打开 OBJ（在新窗口）"></button>
           </div>
-          <div class="panel-scroll left-scroll">
+          <div class="panel-scroll left-scroll" id="workspace-tree-body">
             <div class="tree-shell" id="tree-shell">
-              <div class="tree-project-row">
-                <span class="tree-caret" data-icon="chevronDown"></span>
+              <div class="tree-project-row" id="project-row">
+                <button class="tree-node-toggle" id="btn-project-toggle" type="button" title="收起或展开工程树" aria-label="收起或展开工程树" aria-expanded="true"><span data-icon="chevronDown"></span></button>
                 <span class="tree-project-ico" data-icon="project"></span>
-                <span class="tree-project-name">未命名工程</span>
+                <span class="tree-project-name" id="project-name" title="双击重命名工程">未命名工程</span>
+                <input class="tree-project-name-input" id="project-name-input" type="text" maxlength="80" aria-label="工程名称" hidden />
                 <span class="tree-badge" id="tree-count">0</span>
+                <button class="mini-icon tree-project-action" id="btn-rename-project" type="button" title="重命名工程" aria-label="重命名工程"><span data-icon="edit"></span></button>
+                <button class="mini-icon tree-project-action" id="btn-add-project" type="button" title="添加 OBJ 模型到当前工程" aria-label="添加 OBJ 模型到当前工程"><span data-icon="plus"></span></button>
               </div>
-              <div class="tree-children" id="file-tree"></div>
+              <div class="tree-project-models" id="project-models">
+                <div class="tree-children" id="file-tree"></div>
+                <button class="tree-empty" id="tree-empty" type="button">
+                  <span class="tree-empty-ico" data-icon="upload"></span>
+                  <span class="tree-empty-title">打开 OBJ 文件</span>
+                  <span class="tree-empty-sub">或将文件拖入窗口</span>
+                </button>
+              </div>
             </div>
-            <button class="tree-empty" id="tree-empty" type="button">
-              <span class="tree-empty-ico" data-icon="upload"></span>
-              <span class="tree-empty-title">打开 OBJ 文件</span>
-              <span class="tree-empty-sub">或将文件拖入窗口</span>
-            </button>
 
             <div class="side-section recent-section">
               <div class="section-heading">

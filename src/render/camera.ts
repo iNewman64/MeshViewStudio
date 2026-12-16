@@ -2,6 +2,7 @@ import { clamp } from '../geometry/format';
 
 export type Vec3 = [number, number, number];
 export type ViewPreset = 'iso' | 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom';
+export type ProjectionMode = 'perspective' | 'orthographic';
 
 export interface CameraBasis {
   right: Vec3;
@@ -61,6 +62,7 @@ export class OrbitCamera {
   far = 100;
   minDistance = 1e-10;
   maxDistance = 1e6;
+  projection: ProjectionMode = 'perspective';
   private readonly view = new Float32Array(9);
   private readonly viewHi = new Float32Array(9);
   private readonly viewLo = new Float32Array(9);
@@ -99,6 +101,12 @@ export class OrbitCamera {
   setAspect(aspect: number): void {
     if (!Number.isFinite(aspect) || aspect <= 0) return;
     this.aspect = clamp(aspect, 0.05, 50);
+  }
+
+  setProjection(mode: ProjectionMode): void {
+    if (mode !== 'perspective' && mode !== 'orthographic') return;
+    this.projection = mode;
+    this.updateClip();
   }
 
   /** Fit a sphere while keeping the current viewing direction. */
@@ -242,6 +250,18 @@ export class OrbitCamera {
     const n = this.near / unit;
     const fa = this.far / unit;
     out.fill(0);
+    if (this.projection === 'orthographic') {
+      // Orthographic frame height = distance * tan(fov/2), so toggling the projection at
+      // the current target keeps the apparent size of the focused subject unchanged.
+      const halfHeight = (this.distance * Math.tan(this.fovY / 2)) / unit;
+      const halfWidth = halfHeight * this.aspect;
+      out[0] = 1 / halfWidth;
+      out[5] = 1 / halfHeight;
+      out[10] = -2 / (fa - n);
+      out[14] = -(fa + n) / (fa - n);
+      out[15] = 1;
+      return out;
+    }
     out[0] = f / this.aspect;
     out[5] = f;
     out[10] = (fa + n) / (n - fa);
@@ -257,6 +277,17 @@ export class OrbitCamera {
     const dy = this.sceneCenter[1] - this.target[1];
     const dz = this.sceneCenter[2] - this.target[2];
     const targetOffset = Math.hypot(dx, dy, dz);
+    if (this.projection === 'orthographic') {
+      // Orthographic depth is linear in the depth buffer. Keep the slab tight around the
+      // pivot so deep zooms still resolve 1e-8 layers, while still covering the whole
+      // visible scene whenever zoomed out enough (including an off-centre orbit pivot).
+      const halfDepth = Math.max(D * 0.75, Math.min(R * 1.25 + targetOffset, D * 3));
+      const near = Math.max(D - halfDepth, D * 0.01);
+      const far = D + halfDepth;
+      this.near = Number.isFinite(near) && near > 0 ? near : Math.max(D * 0.01, 1e-300);
+      this.far = Number.isFinite(far) && far > this.near ? far : this.near + Math.max(D, R);
+      return;
+    }
     // Clipping margins must account for the pivot being wherever the user last zoomed /
     // panned, not necessarily the scene center. Once the orbit pivot is a surface point,
     // rotating around it can put the rest of the mesh closer to the camera than the pivot;
@@ -285,6 +316,7 @@ export class OrbitCamera {
     this.maxDistance = other.maxDistance;
     this.near = other.near;
     this.far = other.far;
+    this.projection = other.projection;
   }
 
   orbitBy(dx: number, dy: number): void {
@@ -367,6 +399,20 @@ export class OrbitCamera {
     const b = this.basis();
     const ndcX = (x / width) * 2 - 1;
     const ndcY = 1 - (y / height) * 2;
+    if (this.projection === 'orthographic') {
+      // Parallel rays in orthographic mode. The image plane passes through the target;
+      // each ray starts at its own point on that plane.
+      const px = ndcX * b.tanHalf * b.aspect * this.distance;
+      const py = ndcY * b.tanHalf * this.distance;
+      return {
+        origin: [
+          this.target[0] - b.forward[0] * this.distance + b.right[0] * px + b.up[0] * py,
+          this.target[1] - b.forward[1] * this.distance + b.right[1] * px + b.up[1] * py,
+          this.target[2] - b.forward[2] * this.distance + b.right[2] * px + b.up[2] * py,
+        ],
+        dir: [b.forward[0], b.forward[1], b.forward[2]],
+      };
+    }
     const dir = normalize([
       b.forward[0] + b.right[0] * ndcX * b.tanHalf * b.aspect + b.up[0] * ndcY * b.tanHalf,
       b.forward[1] + b.right[1] * ndcX * b.tanHalf * b.aspect + b.up[1] * ndcY * b.tanHalf,
@@ -382,6 +428,31 @@ export class OrbitCamera {
     };
   }
 
+  /**
+   * View ray passing through a world-space point. Perspective rays converge on the fixed
+   * camera origin; orthographic rays are parallel to forward with a per-point origin.
+   */
+  rayThroughPoint(point: readonly number[]): Ray {
+    const b = this.basis();
+    if (this.projection === 'orthographic') {
+      const depth = this.distance + (point[0] - this.target[0]) * b.forward[0] + (point[1] - this.target[1]) * b.forward[1] + (point[2] - this.target[2]) * b.forward[2];
+      return {
+        origin: [point[0] - b.forward[0] * depth, point[1] - b.forward[1] * depth, point[2] - b.forward[2] * depth],
+        dir: [b.forward[0], b.forward[1], b.forward[2]],
+      };
+    }
+    const origin: Vec3 = [
+      this.target[0] - b.forward[0] * this.distance,
+      this.target[1] - b.forward[1] * this.distance,
+      this.target[2] - b.forward[2] * this.distance,
+    ];
+    const dx = point[0] - origin[0];
+    const dy = point[1] - origin[1];
+    const dz = point[2] - origin[2];
+    const len = Math.hypot(dx, dy, dz);
+    return { origin, dir: len > 0 ? [dx / len, dy / len, dz / len] : [b.forward[0], b.forward[1], b.forward[2]] };
+  }
+
   /** Project a world-space point into CSS pixels. */
   project(point: readonly number[], width: number, height: number): { x: number; y: number; depth: number; onScreen: boolean } {
     const b = this.basis();
@@ -394,8 +465,11 @@ export class OrbitCamera {
     // the forward component of (point - target). It is D + dot(rel, forward), not D - dot(...).
     const viewZ = this.distance + (rx * b.forward[0] + ry * b.forward[1] + rz * b.forward[2]);
     if (!(viewZ > 0)) return { x: NaN, y: NaN, depth: viewZ, onScreen: false };
-    const nx = vx / (viewZ * b.tanHalf * b.aspect);
-    const ny = vy / (viewZ * b.tanHalf);
+    const ortho = this.projection === 'orthographic';
+    const denomX = ortho ? this.distance * b.tanHalf * b.aspect : viewZ * b.tanHalf * b.aspect;
+    const denomY = ortho ? this.distance * b.tanHalf : viewZ * b.tanHalf;
+    const nx = vx / denomX;
+    const ny = vy / denomY;
     const x = (nx * 0.5 + 0.5) * width;
     const y = (1 - (ny * 0.5 + 0.5)) * height;
     return { x, y, depth: viewZ, onScreen: Number.isFinite(x) && Number.isFinite(y) && nx >= -1 && nx <= 1 && ny >= -1 && ny <= 1 };

@@ -6,6 +6,8 @@ contextBridge.exposeInMainWorld('meshview', {
   openObjDialog: () => ipcRenderer.invoke('dialog:openObj'),
   readObjPath: (targetPath) => ipcRenderer.invoke('file:readPath', targetPath),
   getLaunchFile: () => ipcRenderer.invoke('app:getLaunchFile'),
+  getLaunchFiles: () => ipcRenderer.invoke('app:getLaunchFiles'),
+  pickObjPathsForNewProject: () => ipcRenderer.invoke('dialog:pickObjPaths'),
   savePng: (bytes, defaultName) => ipcRenderer.invoke('dialog:savePng', { bytes, defaultName }),
   writeClipboard: (text) => ipcRenderer.invoke('clipboard:write', text),
   getPathForFile: (file) => {
@@ -16,5 +18,5 @@ contextBridge.exposeInMainWorld('meshview', {
     }
   },
   getAppInfo: () => ipcRenderer.invoke('app:getInfo'),
-  newProjectWindow: () => ipcRenderer.invoke('window:newProject'),
+  newProjectWindow: (filePaths = []) => ipcRenderer.invoke('window:newProject', filePaths),
 });

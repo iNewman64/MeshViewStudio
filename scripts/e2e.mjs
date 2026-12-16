@@ -17,7 +17,7 @@ import {
 } from './lib/harness.mjs';
 
 ensureDir(path.join(TEST_RESULTS, 'e2e'));
-const server = await startPreview(4182);
+const server = await startPreview(Number(process.env.MESHVIEW_TEST_PORT) || 4182);
 let browser;
 const results = [];
 const pageErrors = [];
@@ -760,6 +760,522 @@ try {
   const firstAfter = await page.evaluate(() => window.__meshview.getState().models.map((m) => m.name));
   check('不同工程窗口的场景相互独立', secondProject.length === 1 && secondProject[0] === 'precision-tetra.obj' && firstAfter.length === 1 && firstAfter[0] === 'torus-knot.obj', JSON.stringify({ secondProject, firstAfter }));
   await popup.close();
+  await page.close();
+
+  // ── 12. Orthographic / perspective projection per view ────────────────────
+  section('正交 / 透视投影切换');
+  page = await freshPage(context);
+  await page.setInputFiles('#file-input', path.join(SAMPLES, 'torus-knot.obj'));
+  await waitForModelLoaded(page);
+  await waitForBvhReady(page);
+  await page.waitForTimeout(200);
+  const perspView = await page.evaluate(() => {
+    const d = window.__meshview.getDebug();
+    const s = window.__meshview.getState();
+    const c = document.getElementById('viewport');
+    const tp = window.__meshview.projectPoint(d.camera.target);
+    return {
+      orthographic: s.orthographic,
+      proj: d.proj,
+      camera: d.camera,
+      label: document.getElementById('btn-projection-label').textContent,
+      viewLabel: document.querySelector('#pane-primary .vp-view-label').textContent,
+      pressed: document.getElementById('btn-projection').getAttribute('aria-pressed'),
+      targetScreen: { x: tp.x, y: tp.y, w: d.cameras[0].width, h: d.cameras[0].height },
+    };
+  });
+  check(
+    '默认透视投影：透视矩阵与界面状态，目标在视口中心',
+    !perspView.orthographic &&
+      perspView.proj[15] === 0 &&
+      Math.abs(perspView.proj[11] + 1) < 1e-6 &&
+      perspView.label === '透视' &&
+      perspView.viewLabel === '透视' &&
+      perspView.pressed === 'false' &&
+      Math.abs(perspView.targetScreen.x - perspView.targetScreen.w / 2) < 0.01 &&
+      Math.abs(perspView.targetScreen.y - perspView.targetScreen.h / 2) < 0.01,
+    JSON.stringify({ proj: perspView.proj, label: perspView.label, screen: perspView.targetScreen }),
+  );
+  await page.locator('.menu-root[data-menu="view"] .menu-trigger').click();
+  const projectionMenuText = await page.locator('.menu-item[data-action="toggleProjection"]').innerText();
+  await page.locator('.menu-item[data-action="toggleProjection"]').click();
+  await page.waitForTimeout(240);
+  const orthoView = await page.evaluate(() => {
+    const d = window.__meshview.getDebug();
+    const s = window.__meshview.getState();
+    const tp = window.__meshview.projectPoint(d.camera.target);
+    return {
+      orthographic: s.orthographic,
+      proj: d.proj,
+      camera: d.camera,
+      label: document.getElementById('btn-projection-label').textContent,
+      viewLabel: document.querySelector('#pane-primary .vp-view-label').textContent,
+      pressed: document.getElementById('btn-projection').getAttribute('aria-pressed'),
+      targetScreen: { x: tp.x, y: tp.y, w: d.cameras[0].width, h: d.cameras[0].height },
+    };
+  });
+  check(
+    '视图菜单切换正交投影，矩阵 / 界面 / 朝向与枢轴保持',
+    projectionMenuText.includes('正交投影') &&
+      orthoView.orthographic &&
+      orthoView.proj[15] === 1 &&
+      Math.abs(orthoView.proj[11]) < 1e-6 &&
+      orthoView.label === '正交' &&
+      orthoView.viewLabel === '正交' &&
+      orthoView.pressed === 'true' &&
+      Math.abs(orthoView.camera.distance - perspView.camera.distance) < 1e-9 &&
+      orthoView.camera.target.every((v, i) => Math.abs(v - perspView.camera.target[i]) < 1e-12) &&
+      Math.abs(orthoView.camera.yaw - perspView.camera.yaw) < 1e-12 &&
+      Math.abs(orthoView.camera.pitch - perspView.camera.pitch) < 1e-12 &&
+      Math.abs(orthoView.targetScreen.x - orthoView.targetScreen.w / 2) < 0.01 &&
+      Math.abs(orthoView.targetScreen.y - orthoView.targetScreen.h / 2) < 0.01,
+    JSON.stringify({ menu: projectionMenuText, proj: orthoView.proj, label: orthoView.label }),
+  );
+  const orthoFace = await page.evaluate(() => {
+    const c = document.getElementById('viewport');
+    return window.__meshview.pickAtLocal(c.clientWidth / 2, c.clientHeight / 2);
+  });
+  check('正交投影下平行射线面拾取仍命中', orthoFace?.kind === 'face', JSON.stringify(orthoFace).slice(0, 140));
+  await page.locator('#pick-modes button[data-pick="vertex"]').click();
+  await page.waitForTimeout(80);
+  const orthoVertex = await page.evaluate(() => {
+    const c = document.getElementById('viewport');
+    for (let y = 70; y < c.clientHeight - 40; y += 20) {
+      for (let x = 50; x < c.clientWidth - 40; x += 20) {
+        const info = window.__meshview.pickAtLocal(x, y);
+        if (info?.kind === 'vertex') return { x, y, kind: info.kind, vertexIndex: info.vertexIndex };
+      }
+    }
+    return null;
+  });
+  check('正交投影下顶点屏幕投影与遮挡拾取', Boolean(orthoVertex), JSON.stringify(orthoVertex));
+  await page.locator('#pick-modes button[data-pick="line"]').click();
+  await page.waitForTimeout(100);
+  const orthoEdge = await page.evaluate(() => {
+    const c = document.getElementById('viewport');
+    for (let y = 70; y < c.clientHeight - 40; y += 20) {
+      for (let x = 50; x < c.clientWidth - 40; x += 20) {
+        const info = window.__meshview.pickAtLocal(x, y);
+        if (info?.kind === 'edge') return { x, y, kind: info.kind, edgeIndex: info.edgeIndex };
+      }
+    }
+    return null;
+  });
+  check('正交投影下网格边屏幕投影与遮挡拾取', Boolean(orthoEdge), JSON.stringify(orthoEdge));
+  await page.locator('#pick-modes button[data-pick="face"]').click();
+  const boxProj = await page.locator('#viewport').boundingBox();
+  const pcx = boxProj.x + boxProj.width * 0.5;
+  const pcy = boxProj.y + boxProj.height * 0.5;
+  await page.mouse.move(pcx, pcy);
+  await page.mouse.wheel(0, -300);
+  await page.waitForTimeout(240);
+  const orthoZoomed = await page.evaluate(() => {
+    const d = window.__meshview.getDebug();
+    const s = window.__meshview.getState();
+    const c = document.getElementById('viewport');
+    return {
+      distance: d.camera.distance,
+      orthographic: s.orthographic,
+      target: d.camera.target,
+      pick: window.__meshview.pickAtLocal(c.clientWidth / 2, c.clientHeight / 2)?.kind ?? null,
+    };
+  });
+  check(
+    '正交投影下滚轮缩放仍正交且可拾取',
+    orthoZoomed.distance < orthoView.camera.distance * 0.85 && orthoZoomed.orthographic && orthoZoomed.pick === 'face',
+    JSON.stringify(orthoZoomed),
+  );
+  await page.keyboard.press('o');
+  await page.waitForTimeout(200);
+  const backToPersp = await page.evaluate(() => {
+    const d = window.__meshview.getDebug();
+    const s = window.__meshview.getState();
+    return {
+      orthographic: s.orthographic,
+      proj: d.proj,
+      distance: d.camera.distance,
+      target: d.camera.target,
+      label: document.getElementById('btn-projection-label').textContent,
+    };
+  });
+  check(
+    'O 键切回透视并保留缩放后的距离与枢轴',
+    !backToPersp.orthographic &&
+      backToPersp.proj[15] === 0 &&
+      Math.abs(backToPersp.proj[11] + 1) < 1e-6 &&
+      backToPersp.label === '透视' &&
+      Math.abs(backToPersp.distance - orthoZoomed.distance) < 1e-9 &&
+      backToPersp.target.every((v, i) => Math.abs(v - orthoZoomed.target[i]) < 1e-12),
+    JSON.stringify(backToPersp),
+  );
+  await page.close();
+
+  // Orthographic depth is linear; tight clipping should still resolve 1e-8 sheets at deep zoom.
+  page = await freshPage(context);
+  await page.setInputFiles('#file-input', path.join(SAMPLES, 'thin-sheets-1e-8.obj'));
+  await waitForModelLoaded(page);
+  await waitForBvhReady(page);
+  await page.waitForTimeout(180);
+  await page.keyboard.press('o');
+  await page.waitForTimeout(180);
+  let bestOrthoThin = null;
+  for (let ly = 170; ly <= 560; ly += 12) {
+    for (let lx = 250; lx <= 620; lx += 12) {
+      const info = await pickAtLocal(page, lx, ly);
+      if (info && info.kind === 'face') {
+        const score = Math.hypot(info.point[0] - 1e9 - 1 / 3, info.point[1] + 1e9 - 1 / 3);
+        if (!bestOrthoThin || score < bestOrthoThin.score) bestOrthoThin = { lx, ly, score, info };
+      }
+    }
+  }
+  if (bestOrthoThin) {
+    await page.mouse.move(bestOrthoThin.lx, bestOrthoThin.ly);
+    for (let i = 0; i < 45; i++) {
+      await page.mouse.wheel(0, -100);
+      await page.waitForTimeout(21);
+    }
+    await page.waitForTimeout(180);
+    const orthoThin = await page.evaluate(([lx, ly]) => {
+      const c = document.getElementById('viewport');
+      const gl = c.getContext('webgl2');
+      const px = new Uint8Array(4);
+      gl.readPixels(lx, c.height - 1 - ly, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      const d = window.__meshview.getDebug();
+      const s = window.__meshview.getState();
+      return { pixel: [...px], zText: document.getElementById('pick-z').textContent, distance: d.camera.distance, orthographic: s.orthographic };
+    }, [bestOrthoThin.lx, bestOrthoThin.ly]);
+    check(
+      '正交投影深缩放仍区分 1e-8 薄层（紧深度范围 + 正确拾取）',
+      orthoThin.orthographic && orthoThin.distance < 1e-5 && orthoThin.zText === '0.0000000100' && orthoThin.pixel[0] > 110 && orthoThin.pixel[1] > 85 && orthoThin.pixel[2] < 185,
+      JSON.stringify(orthoThin),
+    );
+  } else {
+    check('正交投影深缩放仍区分 1e-8 薄层（找到采样点）', false, 'no sampling point');
+  }
+  await page.close();
+
+  // ── 13. Workspace / project tree: new-window plus, rename, add, collapse ──
+  section('工作区 / 工程树：新窗口、重命名、添加与折叠');
+  page = await freshPage(context);
+  const treeStart = await page.evaluate(() => {
+    const s = window.__meshview.getState();
+    return {
+      projectName: s.projectName,
+      workspaceOpen: s.workspaceTreeOpen,
+      projectOpen: s.projectTreeOpen,
+      workspaceAdd: document.getElementById('btn-add-sidebar').title,
+      projectAdd: document.getElementById('btn-add-project').title,
+      workspaceToggle: document.getElementById('btn-workspace-toggle').getAttribute('aria-expanded'),
+      projectToggle: document.getElementById('btn-project-toggle').getAttribute('aria-expanded'),
+      projectRowVisible: Boolean(document.getElementById('project-row').offsetParent),
+      emptyVisible: !document.getElementById('tree-empty').hidden,
+    };
+  });
+  check(
+    '工作区行（新工程窗口）与工程行（添加 OBJ）职责分开',
+    treeStart.projectName === '未命名工程' &&
+      treeStart.workspaceAdd.includes('新建工程') &&
+      treeStart.workspaceAdd.includes('新窗口') &&
+      treeStart.projectAdd.includes('添加 OBJ') &&
+      treeStart.workspaceToggle === 'true' &&
+      treeStart.projectToggle === 'true' &&
+      treeStart.projectRowVisible &&
+      treeStart.emptyVisible,
+    JSON.stringify(treeStart),
+  );
+  let chooserPromiseTree = page.waitForEvent('filechooser');
+  await page.locator('#btn-add-project').click();
+  let chooserTree = await chooserPromiseTree;
+  await chooserTree.setFiles(path.join(SAMPLES, 'torus-knot.obj'));
+  await waitForModelLoaded(page);
+  await waitForBvhReady(page);
+  await page.waitForTimeout(180);
+  const projectAddResult = await page.evaluate(() => ({
+    names: window.__meshview.getState().models.map((m) => m.name),
+    projectName: window.__meshview.getState().projectName,
+    pages: 1,
+  }));
+  check(
+    '工程行的 + 将 OBJ 加入当前工程，在原视口打开',
+    projectAddResult.names.length === 1 && projectAddResult.names[0] === 'torus-knot.obj' && projectAddResult.projectName === '未命名工程' && context.pages().length === 1,
+    JSON.stringify(projectAddResult),
+  );
+  await page.locator('#btn-rename-project').click();
+  const renameInputVisible = await page.locator('#project-name-input').isVisible();
+  await page.locator('#project-name-input').fill('桥梁结构工程');
+  await page.locator('#project-name-input').press('Enter');
+  await page.waitForTimeout(180);
+  const renamedProject = await page.evaluate(() => ({
+    state: window.__meshview.getState().projectName,
+    name: document.getElementById('project-name').textContent,
+    title: document.getElementById('title-doc').textContent,
+    docTitle: document.title,
+    crumb: document.querySelector('#pane-primary .vp-crumb').textContent,
+    inputHidden: document.getElementById('project-name-input').hidden,
+  }));
+  check(
+    '重命名工程同步名称 / 标题栏 / 面包屑 / 文档标题',
+    renameInputVisible &&
+      renamedProject.state === '桥梁结构工程' &&
+      renamedProject.name === '桥梁结构工程' &&
+      renamedProject.title === '桥梁结构工程 / torus-knot.obj' &&
+      renamedProject.docTitle.includes('桥梁结构工程') &&
+      renamedProject.crumb.includes('桥梁结构工程') &&
+      renamedProject.inputHidden,
+    JSON.stringify(renamedProject),
+  );
+  await page.locator('#project-name').dblclick();
+  await page.locator('#project-name-input').fill('监测工程');
+  await page.locator('#project-name-input').press('Enter');
+  await page.waitForTimeout(120);
+  check('双击工程名称也可重命名', (await page.evaluate(() => window.__meshview.getState().projectName)) === '监测工程');
+  await page.locator('#btn-project-toggle').click();
+  const projectCollapsed = await page.evaluate(() => ({
+    open: window.__meshview.getState().projectTreeOpen,
+    expanded: document.getElementById('btn-project-toggle').getAttribute('aria-expanded'),
+    modelsVisible: Boolean(document.getElementById('file-tree').offsetParent),
+    projectNameVisible: Boolean(document.getElementById('project-name').offsetParent),
+    addVisible: Boolean(document.getElementById('btn-add-project').offsetParent),
+  }));
+  check(
+    '工程树可收起：隐藏模型树但保留工程标题行与 +',
+    !projectCollapsed.open && projectCollapsed.expanded === 'false' && !projectCollapsed.modelsVisible && projectCollapsed.projectNameVisible && projectCollapsed.addVisible,
+    JSON.stringify(projectCollapsed),
+  );
+  await page.locator('#btn-project-toggle').click();
+  await page.locator('#btn-workspace-toggle').click();
+  const workspaceCollapsed = await page.evaluate(() => ({
+    open: window.__meshview.getState().workspaceTreeOpen,
+    expanded: document.getElementById('btn-workspace-toggle').getAttribute('aria-expanded'),
+    bodyVisible: Boolean(document.getElementById('workspace-tree-body').offsetParent),
+    headerVisible: Boolean(document.querySelector('.workspace-header').offsetParent),
+    addVisible: Boolean(document.getElementById('btn-add-sidebar').offsetParent),
+  }));
+  check(
+    '工作区树可收起：隐藏整个树体但保留工作区行与 +',
+    !workspaceCollapsed.open && workspaceCollapsed.expanded === 'false' && !workspaceCollapsed.bodyVisible && workspaceCollapsed.headerVisible && workspaceCollapsed.addVisible,
+    JSON.stringify(workspaceCollapsed),
+  );
+  await page.locator('#btn-workspace-toggle').click();
+  const pagesBeforeWorkspaceAdd = context.pages().filter((p) => !p.isClosed()).length;
+  const workspacePopupPromise = context.waitForEvent('page');
+  chooserPromiseTree = page.waitForEvent('filechooser');
+  await page.locator('#btn-add-sidebar').click();
+  chooserTree = await chooserPromiseTree;
+  await chooserTree.setFiles(path.join(SAMPLES, 'precision-tetra.obj'));
+  const workspacePopup = await workspacePopupPromise;
+  workspacePopup.on('pageerror', (e) => pageErrors.push(`workspace-plus popup: ${e.message}`));
+  workspacePopup.on('console', (m) => {
+    if (m.type() === 'error') consoleErrors.push(`workspace-plus popup: ${m.text()}`);
+  });
+  await workspacePopup.waitForFunction(() => window.__meshview?.getState().models.length === 1 && !window.__meshview.getState().loading, null, { timeout: 30_000 });
+  await workspacePopup.waitForTimeout(180);
+  const workspaceNew = await workspacePopup.evaluate(() => ({
+    names: window.__meshview.getState().models.map((m) => m.name),
+    projectName: window.__meshview.getState().projectName,
+    panes: window.__meshview.getState().paneCount,
+    hasTreeAdd: Boolean(document.getElementById('btn-add-project')),
+  }));
+  const oldAfterWorkspaceAdd = await page.evaluate(() => window.__meshview.getState().models.map((m) => m.name));
+  const pagesAfterWorkspaceAdd = context.pages().filter((p) => !p.isClosed()).length;
+  check(
+    '工作区行的 + 在平台内新建工程窗口并打开所选 OBJ，原视口模型不变',
+    workspaceNew.names.length === 1 &&
+      workspaceNew.names[0] === 'precision-tetra.obj' &&
+      workspaceNew.panes === 1 &&
+      workspaceNew.hasTreeAdd &&
+      oldAfterWorkspaceAdd.length === 1 &&
+      oldAfterWorkspaceAdd[0] === 'torus-knot.obj' &&
+      pagesAfterWorkspaceAdd === pagesBeforeWorkspaceAdd + 1 &&
+      workspaceNew.projectName === '未命名工程',
+    JSON.stringify({ workspaceNew, oldAfterWorkspaceAdd, pagesBeforeWorkspaceAdd, pagesAfterWorkspaceAdd }),
+  );
+  await workspacePopup.close();
+  await page.close();
+
+  // ── 14. Per-view display state after splitting ────────────────────────────
+  section('分割视图：按视口独立显隐 / 样式 / 背景 / 投影');
+  page = await freshPage(context);
+  await page.setInputFiles('#file-input', path.join(SAMPLES, 'torus-knot.obj'));
+  await waitForModelLoaded(page);
+  await waitForBvhReady(page);
+  await page.waitForTimeout(200);
+  await page.locator('.menu-root[data-menu="view"] .menu-trigger').click();
+  await page.locator('.menu-item[data-action="split:h"]').click();
+  await page.waitForFunction(() => window.__meshview.getState().paneCount === 2);
+  await page.waitForTimeout(380);
+  const paneStatsOf = async () =>
+    page.evaluate(() => window.__meshview.getState().paneStats.map((s) => (s ? { triangles: s.triangles, lines: s.lines, drawCalls: s.drawCalls } : null)));
+  const displayOf = async () => page.evaluate(() => window.__meshview.getState().paneDisplays);
+  const initialDisplays = await displayOf();
+  check(
+    '分割出的新视口初始继承完整显示设置',
+    initialDisplays.length === 2 &&
+      ['style', 'wireOverlay', 'showGrid', 'backlight', 'backgroundColor', 'orthographic'].every((key) => initialDisplays[0][key] === initialDisplays[1][key]) &&
+      JSON.stringify(initialDisplays[0].hidden) === '[]' &&
+      JSON.stringify(initialDisplays[1].hidden) === '[]',
+    JSON.stringify(initialDisplays),
+  );
+  const sboxPer = await page.locator('#pane-secondary canvas').boundingBox();
+  await page.mouse.move(sboxPer.x + 80, sboxPer.y + 70);
+  await page.mouse.down();
+  await page.mouse.move(sboxPer.x + 84, sboxPer.y + 72, { steps: 3 });
+  await page.mouse.up();
+  await page.waitForTimeout(260);
+  check('点击 / 拖动进入第二视口使其成为活动视口', (await page.evaluate(() => window.__meshview.getState().activePane)) === 1);
+  const primaryStatsBefore = (await paneStatsOf())[0];
+  await page.locator('#btn-projection').click();
+  await page.waitForTimeout(240);
+  const projectionPer = await page.evaluate(() => ({
+    displays: window.__meshview.getState().paneDisplays,
+    labels: [...document.querySelectorAll('.vp-view-label')].map((e) => e.textContent),
+    active: window.__meshview.getState().activePane,
+    ortho: window.__meshview.getState().orthographic,
+  }));
+  check(
+    '选中第二视口切换正交只影响该视口',
+    projectionPer.active === 1 &&
+      projectionPer.ortho &&
+      projectionPer.displays[1].orthographic === true &&
+      projectionPer.displays[0].orthographic === false &&
+      projectionPer.labels[1].includes('正交') &&
+      projectionPer.labels[0].includes('透视'),
+    JSON.stringify(projectionPer),
+  );
+  await page.locator('#btn-overlay').click();
+  await page.waitForTimeout(260);
+  const overlayPer = await displayOf();
+  const statsAfterOverlay = await paneStatsOf();
+  check(
+    '叠加线框只在活动视口生效，另一视口绘制统计不变',
+    overlayPer[1].wireOverlay === true &&
+      overlayPer[0].wireOverlay === false &&
+      JSON.stringify(statsAfterOverlay[0]) === JSON.stringify(primaryStatsBefore) &&
+      statsAfterOverlay[1].lines > 0,
+    JSON.stringify({ overlayPer, primaryStatsBefore, statsAfterOverlay }),
+  );
+  await page.locator('.tool-mode[data-style="wireframe"]').click();
+  await page.waitForTimeout(260);
+  const stylePer = await page.evaluate(() => window.__meshview.getState());
+  const statsAfterStyle = await paneStatsOf();
+  check(
+    '显示样式只改变活动视口，主视口保持光滑样式与绘制统计',
+    stylePer.style === 'wireframe' &&
+      stylePer.paneDisplays[1].style === 'wireframe' &&
+      stylePer.paneDisplays[0].style === 'smooth' &&
+      JSON.stringify(statsAfterStyle[0]) === JSON.stringify(primaryStatsBefore) &&
+      (await page.locator('.tool-mode.active').getAttribute('data-style')) === 'wireframe',
+    JSON.stringify({ style: stylePer.style, displays: stylePer.paneDisplays.map((d) => d.style), primaryStatsBefore, statsAfterStyle }),
+  );
+  await page.locator('#model-swatches .swatch[data-color="#82a2c6"]').click();
+  await page.waitForTimeout(160);
+  const colorPer = await page.evaluate(() => window.__meshview.getState().paneDisplays);
+  check(
+    '模型颜色只改活动视口，另一视口保持原色',
+    Object.keys(colorPer[1].colors).length === 1 &&
+      Object.values(colorPer[1].colors)[0] === '#82a2c6' &&
+      Object.keys(colorPer[0].colors).length === 0,
+    JSON.stringify(colorPer.map((d) => d.colors)),
+  );
+  await page.locator('#btn-bg').click();
+  await page.locator('#bg-popover-swatches .swatch[data-color="#e9e6df"]').click();
+  await page.waitForTimeout(220);
+  const bgPer = await page.evaluate(() => ({
+    displays: window.__meshview.getState().paneDisplays,
+    light: [...document.querySelectorAll('.view-pane')].map((el) => el.classList.contains('light-bg')),
+    hex: document.getElementById('bg-current-hex').textContent,
+  }));
+  check(
+    '背景色只改变活动视口，浅色背景样式也按视口区分',
+    bgPer.displays[1].backgroundColor === '#e9e6df' &&
+      bgPer.displays[0].backgroundColor === '#171d27' &&
+      bgPer.light[1] === true &&
+      bgPer.light[0] === false &&
+      bgPer.hex === '#E9E6DF',
+    JSON.stringify(bgPer),
+  );
+  await page.locator('.tree-model .mini-icon.eye').first().click();
+  await page.waitForTimeout(280);
+  const hidePer = await page.evaluate(() => {
+    const s = window.__meshview.getState();
+    const c0 = document.getElementById('viewport');
+    const c1 = document.querySelector('#pane-secondary canvas');
+    const p1 = c1.getBoundingClientRect();
+    const p0 = c0.getBoundingClientRect();
+    return {
+      displays: s.paneDisplays,
+      visible: s.visibleModelIds,
+      stats: s.paneStats,
+      treeHidden: document.querySelector('.tree-model')?.classList.contains('hidden'),
+      pickActive: window.__meshview.pickAtLocal(p1.width / 2, p1.height / 2, 1),
+      pickPrimary: window.__meshview.pickAtLocal(p0.width / 2, p0.height / 2, 0),
+    };
+  });
+  check(
+    '模型显隐只作用于当前视口：活动视口隐藏 / 另一视口仍渲染且可拾取',
+    hidePer.displays[1].hidden.length === 1 &&
+      hidePer.displays[0].hidden.length === 0 &&
+      hidePer.visible.length === 0 &&
+      hidePer.stats[1].triangles === 0 &&
+      hidePer.stats[0].triangles > 0 &&
+      hidePer.treeHidden === true &&
+      hidePer.pickActive === null &&
+      hidePer.pickPrimary?.kind === 'face',
+    JSON.stringify({ hidden: hidePer.displays.map((d) => d.hidden), stats: hidePer.stats.map((s) => s && { triangles: s.triangles, drawCalls: s.drawCalls }), treeHidden: hidePer.treeHidden, pickActive: hidePer.pickActive, pickPrimary: hidePer.pickPrimary?.kind }),
+  );
+  const pboxPer = await page.locator('#pane-primary canvas').boundingBox();
+  await page.mouse.move(pboxPer.x + 30, pboxPer.y + 30);
+  await page.mouse.down();
+  await page.mouse.move(pboxPer.x + 34, pboxPer.y + 32, { steps: 3 });
+  await page.mouse.up();
+  await page.waitForTimeout(280);
+  const backPrimary = await page.evaluate(() => ({
+    active: window.__meshview.getState().activePane,
+    style: window.__meshview.getState().style,
+    wireOverlay: window.__meshview.getState().wireOverlay,
+    backgroundColor: window.__meshview.getState().backgroundColor,
+    visible: window.__meshview.getState().visibleModelIds.length,
+    overlayActive: document.getElementById('btn-overlay').classList.contains('active'),
+    activeStyle: document.querySelector('.tool-mode.active')?.getAttribute('data-style'),
+    treeHidden: document.querySelector('.tree-model')?.classList.contains('hidden'),
+    labels: [...document.querySelectorAll('.vp-view-label')].map((e) => e.textContent),
+  }));
+  check(
+    '点击另一视口即恢复它自己的显示状态与控件',
+    backPrimary.active === 0 &&
+      backPrimary.style === 'smooth' &&
+      backPrimary.wireOverlay === false &&
+      backPrimary.backgroundColor === '#171d27' &&
+      backPrimary.visible === 1 &&
+      backPrimary.overlayActive === false &&
+      backPrimary.activeStyle === 'smooth' &&
+      backPrimary.treeHidden === false &&
+      backPrimary.labels[0].includes('透视') &&
+      backPrimary.labels[1].includes('正交'),
+    JSON.stringify(backPrimary),
+  );
+  await page.locator('.menu-root[data-menu="view"] .menu-trigger').click();
+  await page.locator('.menu-item[data-action="split:none"]').click();
+  await page.waitForFunction(() => window.__meshview.getState().paneCount === 1);
+  await page.waitForTimeout(220);
+  const afterUnsplit = await page.evaluate(() => ({
+    active: window.__meshview.getState().activePane,
+    style: window.__meshview.getState().style,
+    overlay: window.__meshview.getState().wireOverlay,
+    bg: window.__meshview.getState().backgroundColor,
+    visible: window.__meshview.getState().visibleModelIds.length,
+    paneCount: window.__meshview.getState().paneCount,
+  }));
+  check(
+    '取消分割后回到主视口及其显示状态',
+    afterUnsplit.active === 0 &&
+      afterUnsplit.style === 'smooth' &&
+      afterUnsplit.overlay === false &&
+      afterUnsplit.bg === '#171d27' &&
+      afterUnsplit.visible === 1 &&
+      afterUnsplit.paneCount === 1,
+    JSON.stringify(afterUnsplit),
+  );
   await page.close();
 
   check('全流程无页面异常', pageErrors.length === 0, pageErrors.slice(0, 4).join(' | '));

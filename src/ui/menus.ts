@@ -15,6 +15,7 @@ export interface MenuState {
   leftOpen: boolean;
   rightOpen: boolean;
   viewSplit: 'none' | 'h' | 'v';
+  orthographic: boolean;
 }
 
 export type MenuEntry =
@@ -47,7 +48,9 @@ export function buildMenus(s: MenuState): Record<string, MenuEntry[]> {
   return {
     file: [
       item('新建工程窗口', 'newProject', { shortcut: 'Ctrl+N' }),
+      item('新建工程并打开 OBJ…', 'openObjNewProject'),
       item('打开 OBJ…', 'open', { shortcut: 'Ctrl+O' }),
+      item('重命名当前工程…', 'renameProject'),
       item('载入示例模型', 'loadSample'),
       sep,
       item('导出 PNG…', 'screenshot', { shortcut: 'Ctrl+Shift+S', disabled: !s.hasModels }),
@@ -76,6 +79,8 @@ export function buildMenus(s: MenuState): Record<string, MenuEntry[]> {
       item('渲染样式', 'style:flat', { shortcut: '1', checked: s.style === 'flat' }),
       item('线框样式', 'style:wireframe', { shortcut: '2', checked: s.style === 'wireframe' }),
       item('光滑样式', 'style:smooth', { shortcut: '3', checked: s.style === 'smooth' }),
+      sep,
+      item('正交投影', 'toggleProjection', { shortcut: 'O', checked: s.orthographic }),
       sep,
       item('叠加三角线框', 'toggleOverlay', { shortcut: 'W', checked: s.wireOverlay, disabled: !s.hasModels }),
       item('参考网格', 'toggleGrid', { shortcut: 'G', checked: s.showGrid, disabled: !s.hasModels }),

@@ -148,19 +148,28 @@ interface ViewPane {
   markerLocked: HTMLElement;
   markerLabel: HTMLElement;
   presets: HTMLElement;
+  display: PaneDisplay;
 }
 
-interface AppState {
+interface DisplaySettings {
   style: RenderStyle;
   wireOverlay: boolean;
   showGrid: boolean;
   backlight: boolean;
   backgroundColor: string;
+  pointSize: number;
+}
+
+interface PaneDisplay extends DisplaySettings {
+  hidden: Set<string>;
+  colors: Map<string, string>;
+}
+
+interface AppState {
   pickMode: PickMode;
   digits: number;
   leftOpen: boolean;
   rightOpen: boolean;
-  pointSize: number;
   models: SceneModel[];
   activeId: string | null;
   locked: PickedInfo | null;
@@ -170,6 +179,9 @@ interface AppState {
   loading: LoadState | null;
   recent: RecentItem[];
   viewSplit: 'none' | 'h' | 'v';
+  projectName: string;
+  workspaceTreeOpen: boolean;
+  projectTreeOpen: boolean;
 }
 
 // ───────────────────────────── Small helpers ─────────────────────────────
@@ -284,18 +296,20 @@ class MeshViewApp {
   private activePaneIndex = 0;
   private menus: MenuController | null = null;
   private resizeObserver: ResizeObserver | null = null;
-
-  private readonly state: AppState = {
+  private readonly displayPrefs: DisplaySettings = {
     style: 'smooth',
     wireOverlay: false,
     showGrid: true,
     backlight: true,
     backgroundColor: BG_COLORS[0].hex,
+    pointSize: 5.5,
+  };
+
+  private readonly state: AppState = {
     pickMode: 'auto',
     digits: 10,
     leftOpen: true,
     rightOpen: true,
-    pointSize: 5.5,
     models: [],
     activeId: null,
     locked: null,
@@ -305,6 +319,9 @@ class MeshViewApp {
     loading: null,
     recent: [],
     viewSplit: 'none',
+    projectName: '未命名工程',
+    workspaceTreeOpen: true,
+    projectTreeOpen: true,
   };
 
   private readonly expanded = new Set<string>();
@@ -330,6 +347,7 @@ class MeshViewApp {
   private fatalShown = false;
   private bvhPending = false;
   private pointerDownOnCanvas = false;
+  private pendingNewProjectSelection = false;
   private lastMiddleClick: { time: number; x: number; y: number; paneIndex: number } | null = null;
   private readonly startupTiming: Record<string, number> = {};
 
@@ -349,6 +367,51 @@ class MeshViewApp {
 
   private get renderer(): MeshRenderer | null {
     return this.panes[this.activePaneIndex]?.renderer ?? null;
+  }
+
+  private get display(): PaneDisplay {
+    const pane = this.panes[this.activePaneIndex];
+    if (pane) return pane.display;
+    return { ...this.displayPrefs, hidden: new Set<string>(), colors: new Map<string, string>() };
+  }
+
+  private newDisplay(base?: PaneDisplay): PaneDisplay {
+    const src = base ?? this.displayPrefs;
+    return {
+      style: src.style,
+      wireOverlay: src.wireOverlay,
+      showGrid: src.showGrid,
+      backlight: src.backlight,
+      backgroundColor: src.backgroundColor,
+      pointSize: src.pointSize,
+      hidden: base ? new Set(base.hidden) : new Set(),
+      colors: base ? new Map(base.colors) : new Map(),
+    };
+  }
+
+  private isModelVisible(model: SceneModel, pane: ViewPane = this.view): boolean {
+    return !pane.display.hidden.has(model.id);
+  }
+
+  private modelColor(model: SceneModel, pane: ViewPane = this.view): string {
+    return pane.display.colors.get(model.id) ?? model.color;
+  }
+
+  private paneHasVisible(pane?: ViewPane): boolean {
+    const target = pane ?? this.panes[this.activePaneIndex];
+    if (!target) return false;
+    return this.state.models.some((m) => this.isModelVisible(m, target));
+  }
+
+  /** Renderer/picker receive shallow scene-model views carrying this pane's visibility/color.
+   *  All models stay in the list so one renderer's GPU buffers / scene unit are not torn
+   *  down and rebuilt merely because a model is hidden in another viewport. */
+  private paneModels(pane: ViewPane): SceneModel[] {
+    return this.state.models.map((model) => {
+      const visible = this.isModelVisible(model, pane);
+      const color = this.modelColor(model, pane);
+      return model.visible === visible && model.color === color ? model : { ...model, visible, color };
+    });
   }
 
   async start(): Promise<void> {
@@ -386,9 +449,11 @@ class MeshViewApp {
 
     if (this.bridge) {
       try {
-        const launch = await this.bridge.getLaunchFile();
+        const launchFiles = await this.bridge.getLaunchFiles();
         timing.launchFileQueried = performance.now();
-        if (launch) await this.openPath(launch);
+        for (const launch of launchFiles) {
+          if (launch) await this.openPath(launch);
+        }
       } catch (err) {
         this.showToast(`读取启动文件失败：${this.errorMessage(err)}`, 'error');
       }
@@ -409,11 +474,11 @@ class MeshViewApp {
           loadMs: m.loadMs,
           parseMs: m.mesh.stats.parseMs,
         })),
-        style: this.state.style,
-        backgroundColor: this.state.backgroundColor,
-        wireOverlay: this.state.wireOverlay,
-        showGrid: this.state.showGrid,
-        backlight: this.state.backlight,
+        style: this.display.style,
+        backgroundColor: this.display.backgroundColor,
+        wireOverlay: this.display.wireOverlay,
+        showGrid: this.display.showGrid,
+        backlight: this.display.backlight,
         pickMode: this.state.pickMode,
         digits: this.state.digits,
         locked: this.state.locked,
@@ -427,6 +492,33 @@ class MeshViewApp {
         paneCount: this.panes.length,
         bvhBuilding: this.bvhBuilding.size,
         edgeBuilding: this.edgeWorkers.size,
+        projectName: this.state.projectName,
+        workspaceTreeOpen: this.state.workspaceTreeOpen,
+        projectTreeOpen: this.state.projectTreeOpen,
+        orthographic: this.camera.projection === 'orthographic',
+        visibleModelIds: this.state.models.filter((m) => this.isModelVisible(m, this.view)).map((m) => m.id),
+        paneDisplays: this.panes.map((pane) => ({
+          index: pane.index,
+          style: pane.display.style,
+          wireOverlay: pane.display.wireOverlay,
+          showGrid: pane.display.showGrid,
+          backlight: pane.display.backlight,
+          backgroundColor: pane.display.backgroundColor,
+          hidden: [...pane.display.hidden],
+          colors: Object.fromEntries(pane.display.colors),
+          orthographic: pane.camera.projection === 'orthographic',
+        })),
+        paneStats: this.panes.map((pane) =>
+          pane.lastStats
+            ? {
+                triangles: pane.lastStats.triangles,
+                lines: pane.lastStats.lines,
+                points: pane.lastStats.points,
+                drawCalls: pane.lastStats.drawCalls,
+                renderMs: pane.lastStats.renderMs,
+              }
+            : null,
+        ),
       }),
       getDebug: () => {
         const m = this.state.models[0];
@@ -444,6 +536,7 @@ class MeshViewApp {
             maxDistance: this.camera.maxDistance,
             sceneCenter: [...this.camera.sceneCenter],
             sceneRadius: this.camera.sceneRadius,
+            projection: this.camera.projection,
           },
           cameras: this.panes.map((pane) => ({
             index: pane.index,
@@ -453,6 +546,7 @@ class MeshViewApp {
             pitch: pane.camera.pitch,
             width: pane.renderer.viewportWidth,
             height: pane.renderer.viewportHeight,
+            projection: pane.camera.projection,
           })),
           unit: this.renderer?.sceneUnit,
           center: m ? [...m.mesh.center] : null,
@@ -483,6 +577,21 @@ class MeshViewApp {
         };
       },
     };
+    if (window.opener) {
+      window.addEventListener('message', (event) => {
+        if (event.source !== window.opener || event.origin !== location.origin) return;
+        const data = event.data as { type?: string; files?: File[] } | null;
+        if (data?.type === 'meshview:load-new-project-files' && Array.isArray(data.files)) {
+          const files = data.files.filter((file): file is File => file instanceof File);
+          if (files.length > 0) void this.loadBrowserFiles(files);
+        }
+      });
+      try {
+        window.opener.postMessage({ type: 'meshview:new-project-ready' }, location.origin);
+      } catch {
+        /* opener closed or cross-origin */
+      }
+    }
   }
 
   private yieldForFirstPaint(): Promise<void> {
@@ -526,12 +635,12 @@ class MeshViewApp {
       const raw = localStorage.getItem(PREFS_KEY);
       if (!raw) return;
       const p = JSON.parse(raw) as Record<string, unknown>;
-      if (p.style === 'flat' || p.style === 'wireframe' || p.style === 'smooth') this.state.style = p.style;
-      if (typeof p.wireOverlay === 'boolean') this.state.wireOverlay = p.wireOverlay;
-      if (typeof p.showGrid === 'boolean') this.state.showGrid = p.showGrid;
-      if (typeof p.backlight === 'boolean') this.state.backlight = p.backlight;
+      if (p.style === 'flat' || p.style === 'wireframe' || p.style === 'smooth') this.displayPrefs.style = p.style;
+      if (typeof p.wireOverlay === 'boolean') this.displayPrefs.wireOverlay = p.wireOverlay;
+      if (typeof p.showGrid === 'boolean') this.displayPrefs.showGrid = p.showGrid;
+      if (typeof p.backlight === 'boolean') this.displayPrefs.backlight = p.backlight;
       if (typeof p.backgroundColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(p.backgroundColor)) {
-        this.state.backgroundColor = p.backgroundColor.toLowerCase();
+        this.displayPrefs.backgroundColor = p.backgroundColor.toLowerCase();
       }
       if (p.pickMode === 'auto' || p.pickMode === 'vertex' || p.pickMode === 'face' || p.pickMode === 'line') {
         this.state.pickMode = p.pickMode;
@@ -539,6 +648,8 @@ class MeshViewApp {
       if (typeof p.digits === 'number' && DIGIT_STEPS.includes(p.digits)) this.state.digits = p.digits;
       if (typeof p.leftOpen === 'boolean') this.state.leftOpen = p.leftOpen;
       if (typeof p.rightOpen === 'boolean') this.state.rightOpen = p.rightOpen;
+      if (typeof p.workspaceTreeOpen === 'boolean') this.state.workspaceTreeOpen = p.workspaceTreeOpen;
+      if (typeof p.projectTreeOpen === 'boolean') this.state.projectTreeOpen = p.projectTreeOpen;
     } catch {
       /* a corrupt preference blob falls back to defaults */
     }
@@ -547,18 +658,21 @@ class MeshViewApp {
   private savePrefs(): void {
     try {
       const s = this.state;
+      const d = this.panes[this.activePaneIndex]?.display ?? this.displayPrefs;
       localStorage.setItem(
         PREFS_KEY,
         JSON.stringify({
-          style: s.style,
-          wireOverlay: s.wireOverlay,
-          showGrid: s.showGrid,
-          backlight: s.backlight,
-          backgroundColor: s.backgroundColor,
+          style: d.style,
+          wireOverlay: d.wireOverlay,
+          showGrid: d.showGrid,
+          backlight: d.backlight,
+          backgroundColor: d.backgroundColor,
           pickMode: s.pickMode,
           digits: s.digits,
           leftOpen: s.leftOpen,
           rightOpen: s.rightOpen,
+          workspaceTreeOpen: s.workspaceTreeOpen,
+          projectTreeOpen: s.projectTreeOpen,
         }),
       );
     } catch {
@@ -601,6 +715,56 @@ class MeshViewApp {
     $('btn-right').classList.toggle('active', this.state.rightOpen);
     $('btn-left').setAttribute('aria-pressed', String(this.state.leftOpen));
     $('btn-right').setAttribute('aria-pressed', String(this.state.rightOpen));
+    this.syncProjectChrome();
+  }
+
+  private syncProjectChrome(): void {
+    $('project-name').textContent = this.state.projectName;
+    $('left-panel').classList.toggle('workspace-collapsed', !this.state.workspaceTreeOpen);
+    $('tree-shell').classList.toggle('project-collapsed', !this.state.projectTreeOpen);
+    $('btn-workspace-toggle').setAttribute('aria-expanded', String(this.state.workspaceTreeOpen));
+    $('btn-project-toggle').setAttribute('aria-expanded', String(this.state.projectTreeOpen));
+  }
+
+  private toggleWorkspaceTree(): void {
+    this.state.workspaceTreeOpen = !this.state.workspaceTreeOpen;
+    this.savePrefs();
+    this.syncProjectChrome();
+  }
+
+  private toggleProjectTree(): void {
+    this.state.projectTreeOpen = !this.state.projectTreeOpen;
+    this.savePrefs();
+    this.syncProjectChrome();
+  }
+
+  private beginRenameProject(): void {
+    const span = $('project-name');
+    const input = $<HTMLInputElement>('project-name-input');
+    if (!input.hidden) {
+      input.focus();
+      input.select();
+      return;
+    }
+    input.value = this.state.projectName;
+    span.hidden = true;
+    input.hidden = false;
+    input.focus();
+    input.select();
+  }
+
+  private finishRenameProject(commit: boolean): void {
+    const span = $('project-name');
+    const input = $<HTMLInputElement>('project-name-input');
+    if (input.hidden) return;
+    const next = input.value.trim().replace(/\s+/g, ' ').slice(0, 80);
+    input.hidden = true;
+    span.hidden = false;
+    if (commit && next && next !== this.state.projectName) {
+      this.state.projectName = next;
+      this.updateSceneHeader();
+      this.syncProjectChrome();
+    }
   }
 
   private setupRenderer(): void {
@@ -623,7 +787,13 @@ class MeshViewApp {
     }
   }
 
-  private makePane(index: number, root: HTMLElement, canvas: HTMLCanvasElement, renderer: MeshRenderer): ViewPane {
+  private makePane(
+    index: number,
+    root: HTMLElement,
+    canvas: HTMLCanvasElement,
+    renderer: MeshRenderer,
+    displayBase?: PaneDisplay,
+  ): ViewPane {
     const need = <T extends Element>(selector: string): T => {
       const el = root.querySelector<T>(selector);
       if (!el) throw new Error(`视图元素缺失: ${selector}`);
@@ -645,6 +815,7 @@ class MeshViewApp {
       markerLocked: need<HTMLElement>('.vp-marker.locked'),
       markerLabel: need<HTMLElement>('.locked-label'),
       presets: need<HTMLElement>('.view-presets'),
+      display: this.newDisplay(displayBase),
     };
     for (const model of this.state.models) {
       pane.picker.registerModel(model);
@@ -674,7 +845,8 @@ class MeshViewApp {
   private updatePaneChrome(): void {
     for (const pane of this.panes) {
       pane.root.classList.toggle('active', pane.index === this.activePaneIndex);
-      pane.viewLabel.textContent = this.state.viewSplit === 'none' ? '透视' : `视图 ${pane.index + 1} · 透视`;
+      const mode = pane.camera.projection === 'orthographic' ? '正交' : '透视';
+      pane.viewLabel.textContent = this.state.viewSplit === 'none' ? mode : `视图 ${pane.index + 1} · ${mode}`;
     }
     this.updateSceneHeader();
   }
@@ -687,12 +859,8 @@ class MeshViewApp {
     this.state.pointerInside = false;
     this.lastStats = this.view.lastStats;
     for (const pane of this.panes) pane.root.classList.toggle('active', pane.index === this.activePaneIndex);
+    this.syncAllUi();
     this.updatePerfUi();
-    if (!this.state.locked) {
-      this.renderPickPanel();
-      this.updateStatusCoords();
-    }
-    this.updateMarkers();
     this.scheduleRender();
   }
 
@@ -709,7 +877,7 @@ class MeshViewApp {
     if (!canvas) throw new Error('无法创建第二个视口');
     const renderer = new MeshRenderer(canvas);
     const source = this.panes[this.activePaneIndex] ?? this.panes[0];
-    const pane = this.makePane(1, root, canvas, renderer);
+    const pane = this.makePane(1, root, canvas, renderer, source.display);
     pane.camera.copyFrom(source.camera);
     this.panes.push(pane);
     this.bindPaneInput(pane);
@@ -763,9 +931,7 @@ class MeshViewApp {
     this.lastStats = this.view.lastStats;
     this.updatePerfUi();
     this.handleResize();
-    this.updateMarkers();
-    if (!this.state.locked) this.renderPickPanel();
-    this.updateStatusCoords();
+    this.syncAllUi();
     this.scheduleRender();
   }
 
@@ -796,11 +962,30 @@ class MeshViewApp {
     const on = (id: string, handler: (e: MouseEvent) => void): void => {
       $(id).addEventListener('click', handler);
     };
-    for (const id of ['btn-open', 'btn-welcome-open', 'tree-empty', 'btn-add-sidebar']) {
+    for (const id of ['btn-open', 'btn-welcome-open', 'tree-empty', 'btn-add-project']) {
       on(id, () => {
         void this.openFileDialog();
       });
     }
+    on('btn-add-sidebar', () => {
+      void this.openNewProjectWithObjDialog();
+    });
+    on('btn-rename-project', () => this.beginRenameProject());
+    $('project-name').addEventListener('dblclick', () => this.beginRenameProject());
+    on('btn-workspace-toggle', () => this.toggleWorkspaceTree());
+    on('btn-project-toggle', () => this.toggleProjectTree());
+    const projectNameInput = $<HTMLInputElement>('project-name-input');
+    projectNameInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        projectNameInput.blur();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        this.finishRenameProject(false);
+        projectNameInput.blur();
+      }
+    });
+    projectNameInput.addEventListener('blur', () => this.finishRenameProject(true));
     on('btn-welcome-sample', () => {
       void this.loadSample();
     });
@@ -809,6 +994,7 @@ class MeshViewApp {
     });
     on('btn-fit', () => this.fitScene());
     on('btn-reset-view', () => this.resetView());
+    on('btn-projection', () => this.toggleProjection());
     on('btn-left', () => this.setLeftOpen(!this.state.leftOpen));
     on('btn-right', () => this.setRightOpen(!this.state.rightOpen));
     on('btn-overlay', () => this.toggleDisplay('wireOverlay'));
@@ -817,7 +1003,7 @@ class MeshViewApp {
     on('btn-screenshot', () => {
       void this.saveScreenshot();
     });
-    on('btn-show-all', () => this.showAllModels());
+    on('btn-show-all', () => this.showAllModels(this.panes[0]));
     on('btn-clear-recent', () => {
       this.state.recent = [];
       this.saveRecent();
@@ -903,7 +1089,12 @@ class MeshViewApp {
       const input = e.target as HTMLInputElement;
       const files = Array.from(input.files ?? []);
       input.value = '';
-      void this.loadBrowserFiles(files);
+      if (this.pendingNewProjectSelection) {
+        this.pendingNewProjectSelection = false;
+        this.openBrowserFilesInNewProject(files);
+      } else {
+        void this.loadBrowserFiles(files);
+      }
     });
 
     window.addEventListener('keydown', (e) => this.onKeyDown(e));
@@ -995,21 +1186,23 @@ class MeshViewApp {
 
   private menuState(): MenuState {
     const s = this.state;
+    const d = this.display;
     return {
       hasModels: s.models.length > 0,
-      hasVisible: s.models.some((m) => m.visible),
+      hasVisible: this.paneHasVisible(),
       activeId: s.activeId,
       pickAvailable: Boolean(s.locked ?? s.hover),
       locked: Boolean(s.locked),
-      style: s.style,
-      wireOverlay: s.wireOverlay,
-      showGrid: s.showGrid,
-      backlight: s.backlight,
+      style: d.style,
+      wireOverlay: d.wireOverlay,
+      showGrid: d.showGrid,
+      backlight: d.backlight,
       pickMode: s.pickMode,
       digits: s.digits,
       leftOpen: s.leftOpen,
       rightOpen: s.rightOpen,
       viewSplit: s.viewSplit,
+      orthographic: this.panes.length > 0 && this.camera.projection === 'orthographic',
     };
   }
 
@@ -1153,7 +1346,7 @@ class MeshViewApp {
       (e) => {
         if (!pane.renderer) return;
         e.preventDefault();
-        if (!this.state.models.some((m) => m.visible)) return;
+        if (!this.paneHasVisible(pane)) return;
         this.setActivePane(pane.index);
         const [x, y] = localPoint(e);
         this.state.pointer = [x, y];
@@ -1186,9 +1379,9 @@ class MeshViewApp {
   }
 
   private pickAt(x: number, y: number, pane: ViewPane = this.view): PickedInfo | null {
-    if (!pane.renderer || !this.state.models.some((m) => m.visible)) return null;
+    if (!pane.renderer || !this.paneHasVisible(pane)) return null;
     const res = pane.picker.pick(
-      this.state.models,
+      this.paneModels(pane),
       pane.camera,
       pane.renderer.viewportWidth,
       pane.renderer.viewportHeight,
@@ -1229,7 +1422,7 @@ class MeshViewApp {
 
   private performHoverPick(): void {
     if (!this.renderer || !this.state.pointerInside || this.drag) return;
-    if (!this.state.models.some((m) => m.visible)) {
+    if (!this.paneHasVisible(this.view)) {
       this.state.hover = null;
       if (!this.state.locked) {
         this.renderPickPanel();
@@ -1282,13 +1475,13 @@ class MeshViewApp {
 
   private updateMarkers(): void {
     const locked = this.state.locked;
-    const modelVisible = locked ? this.state.models.some((m) => m.id === locked.modelId && m.visible) : false;
+    const lockedModel = locked ? this.state.models.find((m) => m.id === locked.modelId) ?? null : null;
     for (const pane of this.panes) {
       const w = pane.renderer.viewportWidth;
       const h = pane.renderer.viewportHeight;
       let lockedVisible = false;
       let hoverVisible = false;
-      if (locked && modelVisible) {
+      if (locked && lockedModel && this.isModelVisible(lockedModel, pane)) {
         const p = pane.camera.project(locked.point, w, h);
         if (p.onScreen && p.depth > 0) {
           lockedVisible = true;
@@ -1452,7 +1645,7 @@ class MeshViewApp {
     if (info) {
       el.textContent =
         `${shortKind(info)}  X ${this.coordinateLabel(info.point[0])}  Y ${this.coordinateLabel(info.point[1])}  Z ${this.coordinateLabel(info.point[2])}`;
-    } else if (this.state.models.some((m) => m.visible) && this.state.pointerInside) {
+    } else if (this.paneHasVisible() && this.state.pointerInside) {
       el.textContent = this.bvhPending ? '拾取索引构建中… 稍候移动光标即可读取坐标' : '未命中 — 将光标移到网格面、顶点、线段或点上';
     } else {
       el.textContent = '未拾取 — 将光标移入视口';
@@ -1500,17 +1693,19 @@ class MeshViewApp {
     $('stat-size').textContent = formatBytes(model.sizeBytes);
     document.querySelectorAll<HTMLButtonElement>('#model-swatches .swatch').forEach((b) => {
       b.disabled = false;
-      b.classList.toggle('active', normalizeHex(b.dataset.color) === normalizeHex(model.color));
+      b.classList.toggle('active', normalizeHex(b.dataset.color) === normalizeHex(this.modelColor(model)));
     });
   }
 
   private syncBackgroundControls(): void {
-    const bg = this.state.backgroundColor;
+    const bg = this.display.backgroundColor;
     $('bg-dot').style.background = bg;
     $('bg-custom-chip').style.background = bg;
     $('bg-current-hex').textContent = bg.toUpperCase();
     $<HTMLInputElement>('bg-custom-input').value = bg;
-    $('viewport-wrap').classList.toggle('light-bg', relativeLuminance(bg) > 0.55);
+    for (const pane of this.panes) {
+      pane.root.classList.toggle('light-bg', relativeLuminance(pane.display.backgroundColor) > 0.55);
+    }
     for (const containerId of ['bg-swatches', 'bg-popover-swatches']) {
       document.querySelectorAll<HTMLButtonElement>(`#${containerId} .swatch`).forEach((b) => {
         b.classList.toggle('active', normalizeHex(b.dataset.color) === bg);
@@ -1519,20 +1714,31 @@ class MeshViewApp {
   }
 
   private syncDisplayControls(): void {
-    const s = this.state;
+    const d = this.display;
     document.querySelectorAll<HTMLButtonElement>('.tool-mode').forEach((b) => {
-      const active = b.dataset.style === s.style;
+      const active = b.dataset.style === d.style;
       b.classList.toggle('active', active);
       b.setAttribute('aria-pressed', String(active));
     });
-    $('display-summary').textContent = STYLE_LABELS[s.style] + (s.wireOverlay && s.style !== 'wireframe' ? ' + 线框' : '');
-    $('btn-overlay').classList.toggle('active', s.wireOverlay);
-    $('btn-grid').classList.toggle('active', s.showGrid);
-    $('btn-backlight').classList.toggle('active', s.backlight);
-    $('sw-overlay').setAttribute('aria-checked', String(s.wireOverlay));
-    $('sw-backlight').setAttribute('aria-checked', String(s.backlight));
-    $<HTMLButtonElement>('btn-fit').disabled = !s.models.some((m) => m.visible);
-    $<HTMLButtonElement>('btn-reset-view').disabled = !s.models.some((m) => m.visible);
+    $('display-summary').textContent = STYLE_LABELS[d.style] + (d.wireOverlay && d.style !== 'wireframe' ? ' + 线框' : '');
+    $('btn-overlay').classList.toggle('active', d.wireOverlay);
+    $('btn-grid').classList.toggle('active', d.showGrid);
+    $('btn-backlight').classList.toggle('active', d.backlight);
+    $('sw-overlay').setAttribute('aria-checked', String(d.wireOverlay));
+    $('sw-backlight').setAttribute('aria-checked', String(d.backlight));
+    $<HTMLButtonElement>('btn-fit').disabled = !this.paneHasVisible();
+    $<HTMLButtonElement>('btn-reset-view').disabled = !this.paneHasVisible();
+    this.syncProjectionControls();
+  }
+
+  private syncProjectionControls(): void {
+    const ortho = this.panes.length > 0 && this.camera.projection === 'orthographic';
+    const btn = $<HTMLButtonElement>('btn-projection');
+    btn.classList.toggle('active', ortho);
+    btn.setAttribute('aria-pressed', String(ortho));
+    btn.title = ortho ? '当前：正交投影；点击切换为透视投影 (O)' : '当前：透视投影；点击切换为正交投影 (O)';
+    $('btn-projection-label').textContent = ortho ? '正交' : '透视';
+    $('btn-projection-icon').innerHTML = icon(ortho ? 'ortho' : 'perspective', 16);
   }
 
   private syncPickControls(): void {
@@ -1547,14 +1753,14 @@ class MeshViewApp {
 
   private syncWelcomeState(): void {
     const hasModels = this.state.models.length > 0;
-    const hasVisible = this.state.models.some((m) => m.visible);
+    const hasVisible = this.panes[0] ? this.paneHasVisible(this.panes[0]) : false;
     $('welcome').hidden = hasModels || Boolean(this.state.loading);
     $('all-hidden').hidden = !(hasModels && !hasVisible);
-    $('tree-shell').hidden = !hasModels;
+    $('tree-shell').hidden = false;
     $('tree-empty').hidden = hasModels;
     $('tree-count').textContent = String(this.state.models.length);
-    $<HTMLButtonElement>('btn-fit').disabled = !hasVisible;
-    $<HTMLButtonElement>('btn-reset-view').disabled = !hasVisible;
+    $<HTMLButtonElement>('btn-fit').disabled = !this.paneHasVisible();
+    $<HTMLButtonElement>('btn-reset-view').disabled = !this.paneHasVisible();
   }
 
   private syncLoadingUi(): void {
@@ -1581,13 +1787,14 @@ class MeshViewApp {
     $('btn-open-icon').innerHTML = icon(busy ? 'spinner' : 'open', 16);
     const spin = $('btn-open-icon').firstElementChild as SVGElement | null;
     if (busy && spin) spin.style.animation = 'spin .9s linear infinite';
-    for (const id of ['btn-welcome-open', 'btn-add-sidebar', 'tree-empty']) {
+    for (const id of ['btn-welcome-open', 'btn-add-sidebar', 'btn-add-project', 'tree-empty']) {
       const el = document.getElementById(id) as HTMLButtonElement | null;
       if (el) el.disabled = busy;
     }
   }
 
   private syncAllUi(): void {
+    this.syncProjectChrome();
     this.syncDisplayControls();
     this.syncPickControls();
     this.syncBackgroundControls();
@@ -1607,10 +1814,11 @@ class MeshViewApp {
 
   private updateSceneHeader(): void {
     const active = this.state.models.find((m) => m.id === this.state.activeId) ?? null;
-    $('title-doc').textContent = active ? `${active.name} · ${this.panes.length > 1 ? '已分割视图' : '未命名工程'}` : '未命名工程';
-    document.title = active ? `${active.name} — MeshView Studio` : 'MeshView Studio';
+    const project = this.state.projectName;
+    $('title-doc').textContent = active ? `${project} / ${active.name}` : project;
+    document.title = active ? `${active.name} — ${project} — MeshView Studio` : `${project} — MeshView Studio`;
     for (const pane of this.panes) {
-      pane.crumb.textContent = active ? `未命名工程 / ${active.name}` : '未命名工程';
+      pane.crumb.textContent = active ? `${project} / ${active.name}` : project;
     }
   }
 
@@ -1629,7 +1837,7 @@ class MeshViewApp {
       text.textContent = '就绪 · 等待打开网格';
       return;
     }
-    const hidden = this.state.models.filter((m) => !m.visible).length;
+    const hidden = this.state.models.filter((m) => !this.isModelVisible(m, this.view)).length;
     dot.className = 'status-dot ok';
     text.textContent =
       `${this.state.models.length} 个模型 · ${formatCount(totalTris)} 三角面` + (hidden ? ` · ${hidden} 个已隐藏` : '');
@@ -1646,6 +1854,7 @@ class MeshViewApp {
   }
 
   private refreshSceneUi(): void {
+    this.syncProjectChrome();
     this.syncDisplayControls();
     this.syncPickControls();
     this.syncWelcomeState();
@@ -1677,13 +1886,14 @@ class MeshViewApp {
         const st = model.mesh.stats;
         const sub = meshSummary(st);
         const glyph = st.triangles > 0 ? 'cube' : st.lineSegments > 0 ? 'wire' : 'spark';
+        const visible = this.isModelVisible(model, this.view);
         return (
-          `<div class="tree-model${active ? ' active' : ''}${expanded ? ' expanded' : ''}${model.visible ? '' : ' hidden'}" data-model-id="${escapeAttr(model.id)}">` +
+          `<div class="tree-model${active ? ' active' : ''}${expanded ? ' expanded' : ''}${visible ? '' : ' hidden'}" data-model-id="${escapeAttr(model.id)}">` +
           `<div class="tree-row model-row" data-action="select" title="单击选择 · 双击聚焦此模型">` +
           `<button class="tree-chevron" type="button" data-action="toggle-expand" aria-label="${expanded ? '折叠' : '展开'}模型详情" aria-expanded="${expanded}">${icon('chevronRight', 13)}</button>` +
           `<span class="model-glyph">${icon(glyph, 15)}</span>` +
           `<span class="model-label"><span class="model-title">${escapeHtml(model.name)}</span><span class="model-sub">OBJ · ${sub}</span></span>` +
-          `<button class="mini-icon eye" type="button" data-action="toggle-visible" aria-label="${model.visible ? '隐藏模型' : '显示模型'}" title="${model.visible ? '隐藏模型' : '显示模型'}">${icon(model.visible ? 'eye' : 'eyeOff', 15)}</button>` +
+          `<button class="mini-icon eye" type="button" data-action="toggle-visible" aria-label="${visible ? '在当前视口隐藏模型' : '在当前视口显示模型'}" title="${visible ? '在当前视口隐藏模型' : '在当前视口显示模型'}">${icon(visible ? 'eye' : 'eyeOff', 15)}</button>` +
           `<button class="mini-icon remove" type="button" data-action="remove" aria-label="移除模型" title="移除模型">${icon('close', 14)}</button>` +
           `</div>${expanded ? this.renderTreeChildren(model) : ''}</div>`
         );
@@ -1779,26 +1989,26 @@ class MeshViewApp {
 
   private setStyle(style: RenderStyle): void {
     if (!STYLE_LABELS[style]) return;
-    this.state.style = style;
+    this.display.style = style;
     this.savePrefs();
     this.syncDisplayControls();
     this.scheduleRender();
   }
 
   private toggleDisplay(key: 'wireOverlay' | 'showGrid' | 'backlight'): void {
-    this.state[key] = !this.state[key];
+    this.display[key] = !this.display[key];
     this.savePrefs();
     this.syncDisplayControls();
     this.scheduleRender();
   }
 
   private setBackground(hex: string): void {
-    const normalized = hex6(hex, this.state.backgroundColor);
-    if (normalized === this.state.backgroundColor) {
+    const normalized = hex6(hex, this.display.backgroundColor);
+    if (normalized === this.display.backgroundColor) {
       this.syncBackgroundControls();
       return;
     }
-    this.state.backgroundColor = normalized;
+    this.display.backgroundColor = normalized;
     this.savePrefs();
     this.syncBackgroundControls();
     this.scheduleRender();
@@ -1867,7 +2077,7 @@ class MeshViewApp {
   private setActiveModelColor(hex: string): void {
     const model = this.state.models.find((m) => m.id === this.state.activeId);
     if (!model || !/^#[0-9a-fA-F]{6}$/.test(hex)) return;
-    model.color = hex.toLowerCase();
+    this.display.colors.set(model.id, hex.toLowerCase());
     this.renderModelInfo();
     this.scheduleRender();
   }
@@ -1875,8 +2085,10 @@ class MeshViewApp {
   private toggleModelVisibility(id: string): void {
     const model = this.state.models.find((m) => m.id === id);
     if (!model) return;
-    model.visible = !model.visible;
-    if (!model.visible) {
+    const paneDisplay = this.display;
+    if (this.isModelVisible(model, this.view)) paneDisplay.hidden.add(id);
+    else paneDisplay.hidden.delete(id);
+    if (!this.isModelVisible(model, this.view)) {
       if (this.state.locked?.modelId === id) this.state.locked = null;
       if (this.state.hover?.modelId === id) this.state.hover = null;
     }
@@ -1885,11 +2097,11 @@ class MeshViewApp {
     if (this.state.pointerInside) this.queueHoverPick();
   }
 
-  private showAllModels(): void {
-    for (const m of this.state.models) m.visible = true;
+  private showAllModels(pane: ViewPane = this.view): void {
+    pane.display.hidden.clear();
     this.syncSceneBounds();
     this.refreshSceneUi();
-    if (this.state.pointerInside) this.queueHoverPick();
+    if (pane.index === this.activePaneIndex && this.state.pointerInside) this.queueHoverPick();
   }
 
   private removeModel(id: string): void {
@@ -1900,6 +2112,8 @@ class MeshViewApp {
     for (const pane of this.panes) {
       pane.picker.removeModel(id);
       pane.renderer.disposeModel(id);
+      pane.display.hidden.delete(id);
+      pane.display.colors.delete(id);
     }
     const bvhWorker = this.bvhWorkers.get(id);
     if (bvhWorker) {
@@ -1918,7 +2132,7 @@ class MeshViewApp {
     if (this.state.locked?.modelId === id) this.state.locked = null;
     if (this.state.hover?.modelId === id) this.state.hover = null;
     if (this.state.activeId === id) {
-      const next = this.state.models.find((m) => m.visible) ?? this.state.models[0] ?? null;
+      const next = this.state.models.find((m) => this.isModelVisible(m, this.view)) ?? this.state.models[0] ?? null;
       this.state.activeId = next?.id ?? null;
       if (next) this.expanded.add(next.id);
     }
@@ -1937,13 +2151,13 @@ class MeshViewApp {
   }
 
   private afterSceneRemoval(): void {
-    const b = this.visibleBounds();
-    if (!b) {
+    if (!this.paneHasVisible(this.view)) {
       this.state.locked = null;
       this.state.hover = null;
       this.state.pointerInside = false;
     }
     for (const pane of this.panes) {
+      const b = this.visibleBounds(pane);
       const aspect = this.paneAspect(pane);
       if (b) pane.camera.fit(b.center, b.radius, aspect);
       else pane.camera.resetView([0, 0, 0], 1, aspect);
@@ -1964,8 +2178,8 @@ class MeshViewApp {
     return rect.width > 0 && rect.height > 0 ? rect.width / rect.height : 16 / 9;
   }
 
-  private visibleBounds(): { center: [number, number, number]; radius: number } | null {
-    const visible = this.state.models.filter((m) => m.visible);
+  private visibleBounds(pane: ViewPane = this.view): { center: [number, number, number]; radius: number } | null {
+    const visible = this.state.models.filter((m) => this.isModelVisible(m, pane));
     if (visible.length === 0) return null;
     const min: [number, number, number] = [Infinity, Infinity, Infinity];
     const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
@@ -1982,8 +2196,8 @@ class MeshViewApp {
   }
 
   private syncSceneBounds(): void {
-    const b = this.visibleBounds();
     for (const pane of this.panes) {
+      const b = this.visibleBounds(pane);
       if (b) pane.camera.setSceneBounds(b.center, b.radius);
       else pane.camera.setSceneBounds([0, 0, 0], 1);
       pane.picker.invalidate();
@@ -2004,11 +2218,27 @@ class MeshViewApp {
     this.afterCameraAction();
   }
 
+  private toggleProjection(): void {
+    if (!this.renderer) return;
+    this.camera.setProjection(this.camera.projection === 'orthographic' ? 'perspective' : 'orthographic');
+    this.camera.updateClip();
+    this.picker.invalidate();
+    this.cancelPendingHover();
+    this.state.hover = null;
+    this.updatePaneChrome();
+    this.syncDisplayControls();
+    this.updateMarkers();
+    if (!this.state.locked) this.renderPickPanel();
+    this.updateStatusCoords();
+    this.scheduleRender();
+    if (this.state.pointerInside) this.queueHoverPick();
+  }
+
   private fitModel(id: string): void {
     const model = this.state.models.find((m) => m.id === id);
     if (!model) return;
-    if (!model.visible) {
-      model.visible = true;
+    if (!this.isModelVisible(model, this.view)) {
+      this.display.hidden.delete(id);
       this.refreshSceneUi();
     }
     this.camera.fit(model.mesh.center, model.mesh.radius, this.viewportAspect());
@@ -2043,8 +2273,9 @@ class MeshViewApp {
 
   // ───────────────────────────── Rendering ─────────────────────────────
 
-  private renderSettings(): RenderSettings {
+  private renderSettings(pane: ViewPane = this.view): RenderSettings {
     const s = this.state;
+    const d = pane.display;
     let selection: SelectionOverlay | null = null;
     if (s.locked) {
       if (s.locked.kind === 'face') selection = { modelId: s.locked.modelId, kind: 'face', faceIndex: s.locked.faceIndex };
@@ -2059,12 +2290,12 @@ class MeshViewApp {
       }
     }
     return {
-      style: s.style,
-      wireOverlay: s.wireOverlay,
-      showGrid: s.showGrid,
-      backlight: s.backlight,
-      backgroundColor: s.backgroundColor,
-      pointSize: s.pointSize,
+      style: d.style,
+      wireOverlay: d.wireOverlay,
+      showGrid: d.showGrid,
+      backlight: d.backlight,
+      backgroundColor: d.backgroundColor,
+      pointSize: d.pointSize,
       selection,
     };
   }
@@ -2080,10 +2311,10 @@ class MeshViewApp {
   private renderNow(): void {
     if (this.panes.length === 0) return;
     try {
-      const settings = this.renderSettings();
-      const hasVisible = this.state.models.some((m) => m.visible);
       for (const pane of this.panes) {
-        const stats = pane.renderer.render(this.state.models, pane.camera, settings);
+        const models = this.paneModels(pane);
+        const hasVisible = this.paneHasVisible(pane);
+        const stats = pane.renderer.render(models, pane.camera, this.renderSettings(pane));
         pane.lastStats = stats;
         pane.statsChip.hidden = !hasVisible;
         if (hasVisible) {
@@ -2331,7 +2562,8 @@ class MeshViewApp {
           this.syncLoadingUi();
         }
         try {
-          const hadVisible = this.state.models.some((m) => m.visible);
+          const hadVisible = new Map<ViewPane, boolean>();
+          for (const pane of this.panes) hadVisible.set(pane, this.paneHasVisible(pane));
           const id = `mdl-${++this.modelSeq}`;
           const model: SceneModel = {
             id,
@@ -2353,14 +2585,12 @@ class MeshViewApp {
             this.startBvhBuild(model);
             this.startEdgeBuild(model);
           }
-          const bounds = this.visibleBounds();
-          if (bounds) {
-            for (const pane of this.panes) {
-              if (!hadVisible) pane.camera.resetView(bounds.center, bounds.radius, this.paneAspect(pane));
+          for (const pane of this.panes) {
+            const bounds = this.visibleBounds(pane);
+            if (bounds) {
+              if (!hadVisible.get(pane)) pane.camera.resetView(bounds.center, bounds.radius, this.paneAspect(pane));
               else pane.camera.fit(bounds.center, bounds.radius, this.paneAspect(pane));
             }
-          }
-          for (const pane of this.panes) {
             pane.camera.updateClip();
             pane.picker.invalidate();
           }
@@ -2592,6 +2822,7 @@ class MeshViewApp {
     else if (key === 'w') this.toggleDisplay('wireOverlay');
     else if (key === 'g') this.toggleDisplay('showGrid');
     else if (key === 'b') this.toggleDisplay('backlight');
+    else if (key === 'o') this.toggleProjection();
     else if (e.key === '+' || e.key === '=') {
       this.camera.zoomBy(0.8, 0, 0, false);
       this.afterCameraAction();
@@ -2603,6 +2834,8 @@ class MeshViewApp {
 
   private async runAction(action: string): Promise<void> {
     if (action === 'newProject') return this.newProjectWindow();
+    if (action === 'openObjNewProject') return this.openNewProjectWithObjDialog();
+    if (action === 'renameProject') return this.beginRenameProject();
     if (action.startsWith('split:')) {
       this.setViewSplit(action.slice(6) as 'none' | 'h' | 'v');
       return;
@@ -2625,6 +2858,7 @@ class MeshViewApp {
     if (action === 'toggleOverlay') return this.toggleDisplay('wireOverlay');
     if (action === 'toggleGrid') return this.toggleDisplay('showGrid');
     if (action === 'toggleBacklight') return this.toggleDisplay('backlight');
+    if (action === 'toggleProjection') return this.toggleProjection();
     if (action === 'toggleLeft') return this.setLeftOpen(!this.state.leftOpen);
     if (action === 'toggleRight') return this.setRightOpen(!this.state.rightOpen);
     if (action.startsWith('style:')) {
@@ -2649,10 +2883,10 @@ class MeshViewApp {
     if (action === 'showPrecisionInfo') return this.showPrecisionInfo();
   }
 
-  private async newProjectWindow(): Promise<void> {
+  private async newProjectWindow(filePaths: string[] = []): Promise<void> {
     if (this.bridge) {
       try {
-        await this.bridge.newProjectWindow();
+        await this.bridge.newProjectWindow(filePaths);
       } catch (err) {
         this.showToast(`无法新建工程窗口：${this.errorMessage(err)}`, 'error');
       }
@@ -2660,6 +2894,42 @@ class MeshViewApp {
     }
     const opened = window.open(location.href, '_blank');
     if (!opened) this.showToast('浏览器阻止了新窗口，请允许本站弹出窗口。', 'info');
+  }
+
+  private async openNewProjectWithObjDialog(): Promise<void> {
+    if (this.state.loading) {
+      this.showToast('正在载入模型，请等待完成后再新建工程。', 'info');
+      return;
+    }
+    if (this.bridge) {
+      try {
+        const paths = await this.bridge.pickObjPathsForNewProject();
+        if (paths.length > 0) await this.newProjectWindow(paths);
+      } catch (err) {
+        this.showToast(`无法新建工程：${this.errorMessage(err)}`, 'error');
+      }
+      return;
+    }
+    // Browser preview fallback: choose the files here, then hand them to a freshly
+    // opened project window via postMessage (same-origin, structured-clone File[]).
+    this.pendingNewProjectSelection = true;
+    $<HTMLInputElement>('file-input').click();
+  }
+
+  private openBrowserFilesInNewProject(files: File[]): void {
+    if (files.length === 0) return;
+    const popup = window.open(location.href, '_blank');
+    if (!popup) {
+      this.showToast('浏览器阻止了新窗口，请允许本站弹出窗口。', 'info');
+      return;
+    }
+    const onReady = (event: MessageEvent): void => {
+      if (event.source !== popup || event.origin !== location.origin) return;
+      if ((event.data as { type?: string } | null)?.type !== 'meshview:new-project-ready') return;
+      window.removeEventListener('message', onReady);
+      popup.postMessage({ type: 'meshview:load-new-project-files', files }, location.origin);
+    };
+    window.addEventListener('message', onReady);
   }
 
   private errorMessage(err: unknown): string {
@@ -2755,7 +3025,7 @@ class MeshViewApp {
   // ───────────────────────────── Screenshot ─────────────────────────────
 
   private async saveScreenshot(): Promise<void> {
-    if (!this.renderer || !this.state.models.some((m) => m.visible)) {
+    if (!this.renderer || !this.paneHasVisible(this.view)) {
       this.showToast('视口中还没有可导出的模型。', 'info');
       return;
     }
@@ -2853,6 +3123,7 @@ class MeshViewApp {
         row(['1'], '渲染样式（面片法向）') +
         row(['2'], '线框样式（三角网格）') +
         row(['3'], '光滑样式（顶点法向）') +
+        row(['O'], '切换当前视口的正交 / 透视投影') +
         row(['W'], '显示 / 隐藏叠加线框') +
         row(['G'], '显示 / 隐藏参考网格') +
         row(['B'], '开启 / 关闭背面补光') +

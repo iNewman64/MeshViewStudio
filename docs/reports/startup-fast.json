@@ -1,6 +1,6 @@
 {
-  "generatedAt": "2026-12-16T01:19:48.683Z",
-  "exe": "D:\\code\\myproj\\meshViewer\\test-results\\fast-final\\MeshView Studio.exe",
+  "generatedAt": "2026-12-16T02:20:29.528Z",
+  "exe": "D:\\code\\myproj\\meshViewer\\test-results\\startup-fast-final\\MeshView Studio.exe",
   "exeBytes": 210194432,
   "platform": "win32",
   "node": "v24.14.1",
@@ -12,55 +12,55 @@
   "runs": [
     {
       "run": 1,
-      "targetMs": 12265,
-      "appReadyMs": 13365,
-      "firstPaintMs": 1760,
-      "firstContentfulPaintMs": 1760,
+      "targetMs": 11803,
+      "appReadyMs": 12811,
+      "firstPaintMs": 1648,
+      "firstContentfulPaintMs": 1648,
       "startupTiming": {
-        "start": 1284.2000000476837,
-        "iconsPrefsSwatches": 1287,
-        "uiBound": 1287.4000000953674,
-        "prePaintUiReady": 1289.1000001430511,
-        "afterPaintYield": 1311.5,
-        "rendererReady": 1988.3000001907349,
-        "uiReady": 1991.7000000476837,
-        "launchFileQueried": 1998.2000000476837,
-        "now": 2002.9000000953674,
-        "domContentLoaded": 1289.3000001907349,
-        "loadEventEnd": 1291.1000001430511,
-        "responseEnd": 895.1000001430511
+        "start": 1115.5999999046326,
+        "iconsPrefsSwatches": 1119.2000000476837,
+        "uiBound": 1119.7000000476837,
+        "prePaintUiReady": 1121.4000000953674,
+        "afterPaintYield": 1188.5999999046326,
+        "rendererReady": 1884.2000000476837,
+        "uiReady": 1888.0999999046326,
+        "launchFileQueried": 1894.2000000476837,
+        "now": 1900.2000000476837,
+        "domContentLoaded": 1121.5999999046326,
+        "loadEventEnd": 1123.7000000476837,
+        "responseEnd": 889.5
       },
       "rendererInit": {
-        "contextMs": 505.69999980926514,
-        "programsMs": 153.20000004768372,
-        "totalMs": 659
+        "contextMs": 528.1999998092651,
+        "programsMs": 147.90000009536743,
+        "totalMs": 676.2999999523163
       },
       "visibility": "visible"
     },
     {
       "run": 2,
-      "targetMs": 3337,
-      "appReadyMs": 4185,
-      "firstPaintMs": 1500,
-      "firstContentfulPaintMs": 1500,
+      "targetMs": 3070,
+      "appReadyMs": 4029,
+      "firstPaintMs": 1632,
+      "firstContentfulPaintMs": 1632,
       "startupTiming": {
-        "start": 1035.6000001430511,
-        "iconsPrefsSwatches": 1038,
-        "uiBound": 1038.6000001430511,
-        "prePaintUiReady": 1040.5,
-        "afterPaintYield": 1073.4000000953674,
-        "rendererReady": 1722.2999999523163,
-        "uiReady": 1725.7999999523163,
-        "launchFileQueried": 1731.6000001430511,
-        "now": 1734.7999999523163,
-        "domContentLoaded": 1040.7000000476837,
-        "loadEventEnd": 1045.1000001430511,
-        "responseEnd": 896.1000001430511
+        "start": 1059.0999999046326,
+        "iconsPrefsSwatches": 1061.2999999523163,
+        "uiBound": 1061.6999998092651,
+        "prePaintUiReady": 1063.1999998092651,
+        "afterPaintYield": 1145.7999999523163,
+        "rendererReady": 1787.3999998569489,
+        "uiReady": 1790.7999999523163,
+        "launchFileQueried": 1797,
+        "now": 1804.3999998569489,
+        "domContentLoaded": 1063.3999998569489,
+        "loadEventEnd": 1068.0999999046326,
+        "responseEnd": 855.6999998092651
       },
       "rendererInit": {
-        "contextMs": 485.60000014305115,
-        "programsMs": 139.29999995231628,
-        "totalMs": 624.9000000953674
+        "contextMs": 484.19999980926514,
+        "programsMs": 134.90000009536743,
+        "totalMs": 619.2999999523163
       },
       "visibility": "visible"
     }

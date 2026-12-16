@@ -71,6 +71,7 @@ class ScreenVertexIndex {
     const D = camera.distance;
     const tan = b.tanHalf;
     const aspect = b.aspect;
+    const ortho = camera.projection === 'orthographic';
     const pos = mesh.positions;
     const used = mesh.vertexUsed;
     const rx = b.right;
@@ -98,8 +99,9 @@ class ScreenVertexIndex {
       if (!(depth > 0)) continue;
       const vx = dx * rx[0] + dy * rx[1] + dz * rx[2];
       const vy = dx * uy[0] + dy * uy[1] + dz * uy[2];
-      const nx = vx / (depth * tan * aspect);
-      const ny = vy / (depth * tan);
+      const denom = ortho ? D * tan : depth * tan;
+      const nx = vx / (denom * aspect);
+      const ny = vy / denom;
       const px = (nx * 0.5 + 0.5) * width;
       const py = (1 - (ny * 0.5 + 0.5)) * height;
       if (!(px >= 0 && px < width && py >= 0 && py < height)) continue;
@@ -162,6 +164,7 @@ class ScreenEdgeIndex {
     const D = camera.distance;
     const tan = b.tanHalf;
     const aspect = b.aspect;
+    const ortho = camera.projection === 'orthographic';
     const rx = b.right;
     const uy = b.up;
     const fw = b.forward;
@@ -184,8 +187,9 @@ class ScreenEdgeIndex {
       if (!(depth > 0)) return false;
       const vx = dx * rx[0] + dy * rx[1] + dz * rx[2];
       const vy = dx * uy[0] + dy * uy[1] + dz * uy[2];
-      out[0] = (vx / (depth * tan * aspect) * 0.5 + 0.5) * width;
-      out[1] = (1 - (vy / (depth * tan) * 0.5 + 0.5)) * height;
+      const denom = ortho ? D * tan : depth * tan;
+      out[0] = (vx / (denom * aspect) * 0.5 + 0.5) * width;
+      out[1] = (1 - (vy / denom * 0.5 + 0.5)) * height;
       out[2] = depth;
       return Number.isFinite(out[0]) && Number.isFinite(out[1]);
     };
@@ -468,16 +472,13 @@ export class ScenePicker {
     const vx = mesh.positions[p];
     const vy = mesh.positions[p + 1];
     const vz = mesh.positions[p + 2];
-    const b = camera.basis();
-    const ox = camera.target[0] - b.forward[0] * camera.distance;
-    const oy = camera.target[1] - b.forward[1] * camera.distance;
-    const oz = camera.target[2] - b.forward[2] * camera.distance;
-    const dx = vx - ox;
-    const dy = vy - oy;
-    const dz = vz - oz;
+    const ray = camera.rayThroughPoint([vx, vy, vz]);
+    const dx = vx - ray.origin[0];
+    const dy = vy - ray.origin[1];
+    const dz = vz - ray.origin[2];
     const dist = Math.hypot(dx, dy, dz);
     if (!(dist > 0)) return false;
-    const hit = index.raycast([ox, oy, oz], [dx / dist, dy / dist, dz / dist]);
+    const hit = index.raycast(ray.origin, ray.dir);
     if (!hit) return false;
     const tolerance = Math.max(dist * 1e-5, mesh.radius * 1e-8);
     return hit.t < dist - tolerance;
@@ -564,6 +565,7 @@ export class ScenePicker {
     const D = camera.distance;
     const tan = b.tanHalf;
     const aspect = b.aspect;
+    const ortho = camera.projection === 'orthographic';
     const rx = b.right;
     const uy = b.up;
     const fw = b.forward;
@@ -578,17 +580,14 @@ export class ScenePicker {
       if (!(depth > 0)) return null;
       const vx = dx * rx[0] + dy * rx[1] + dz * rx[2];
       const vy = dx * uy[0] + dy * uy[1] + dz * uy[2];
+      const denom = ortho ? D * tan : depth * tan;
       return [
-        (vx / (depth * tan * aspect) * 0.5 + 0.5) * w,
-        (1 - (vy / (depth * tan) * 0.5 + 0.5)) * h,
+        (vx / (denom * aspect) * 0.5 + 0.5) * w,
+        (1 - (vy / denom * 0.5 + 0.5)) * h,
         depth,
       ];
     };
 
-    // ox,oy,oz relative to target reduce cancellation for huge world coordinates.
-    const ox = -b.forward[0] * D;
-    const oy = -b.forward[1] * D;
-    const oz = -b.forward[2] * D;
     let best: LinePick | null = null;
     let bestDist = Infinity;
     const r2 = radius * radius;
@@ -632,16 +631,14 @@ export class ScenePicker {
         if (d2 > r2 || d2 >= bestDist) continue;
         let occluded = false;
         if (bvh) {
-          // Position relative to target, then the ray stays origin-relative to target.
-          const wx = ax - tx + (bx - ax) * t;
-          const wy = ay - ty + (by - ay) * t;
-          const wz = az - tz + (bz - az) * t;
-          const vx = wx - ox;
-          const vy = wy - oy;
-          const vz = wz - oz;
+          const point: [number, number, number] = [ax + (bx - ax) * t, ay + (by - ay) * t, az + (bz - az) * t];
+          const ray = camera.rayThroughPoint(point);
+          const vx = point[0] - ray.origin[0];
+          const vy = point[1] - ray.origin[1];
+          const vz = point[2] - ray.origin[2];
           const vl = Math.hypot(vx, vy, vz);
           if (vl > 0) {
-            const hit = bvh.raycast([ox + tx, oy + ty, oz + tz], [vx / vl, vy / vl, vz / vl]);
+            const hit = bvh.raycast(ray.origin, ray.dir);
             const tol = Math.max(vl * 1e-5, mesh.radius * 1e-8);
             if (hit && hit.t < vl - tol) occluded = true;
           }
@@ -704,15 +701,13 @@ export class ScenePicker {
     const D = camera.distance;
     const tan = b.tanHalf;
     const aspect = b.aspect;
+    const ortho = camera.projection === 'orthographic';
     const rx = b.right;
     const uy = b.up;
     const fw = b.forward;
     const tx = target[0];
     const ty = target[1];
     const tz = target[2];
-    const ox = tx - fw[0] * D;
-    const oy = ty - fw[1] * D;
-    const oz = tz - fw[2] * D;
     const project = (pxw: number, pyw: number, pzw: number): [number, number, number] | null => {
       const dx = pxw - tx;
       const dy = pyw - ty;
@@ -721,9 +716,10 @@ export class ScenePicker {
       if (!(depth > 0)) return null;
       const vx = dx * rx[0] + dy * rx[1] + dz * rx[2];
       const vy = dx * uy[0] + dy * uy[1] + dz * uy[2];
+      const denom = ortho ? D * tan : depth * tan;
       return [
-        (vx / (depth * tan * aspect) * 0.5 + 0.5) * w,
-        (1 - (vy / (depth * tan) * 0.5 + 0.5)) * h,
+        (vx / (denom * aspect) * 0.5 + 0.5) * w,
+        (1 - (vy / denom * 0.5 + 0.5)) * h,
         depth,
       ];
     };
@@ -806,12 +802,13 @@ export class ScenePicker {
       const pzw = c.az + (c.bz - c.az) * c.t;
       const bvh = this.bvhIndex(c.model);
       if (bvh) {
-        const dx = pxw - ox;
-        const dy = pyw - oy;
-        const dz = pzw - oz;
+        const ray = camera.rayThroughPoint([pxw, pyw, pzw]);
+        const dx = pxw - ray.origin[0];
+        const dy = pyw - ray.origin[1];
+        const dz = pzw - ray.origin[2];
         const dist = Math.hypot(dx, dy, dz);
         if (dist > 0) {
-          const hit = bvh.raycast([ox, oy, oz], [dx / dist, dy / dist, dz / dist]);
+          const hit = bvh.raycast(ray.origin, ray.dir);
           const tolerance = Math.max(dist * 1e-5, c.model.mesh.radius * 1e-8);
           if (hit && hit.t < dist - tolerance) continue;
         }
