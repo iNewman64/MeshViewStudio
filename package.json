@@ -22,7 +22,8 @@
     "docs:screenshots": "node scripts/capture-docs.mjs",
     "pack:dir": "npm run build && electron-builder --win dir",
     "pack:fast": "node scripts/package-fast.mjs",
-    "pack:portable": "npm run build && electron-builder --win portable"
+    "pack:portable": "npm run build && electron-builder --win portable",
+    "pack:installer": "npm run build && electron-builder --win nsis"
   },
   "devDependencies": {
     "electron": "38.8.6",
@@ -52,6 +53,12 @@
       "forceCodeSigning": false,
       "target": [
         {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
           "target": "portable",
           "arch": [
             "x64"
@@ -59,6 +66,21 @@
         }
       ]
     },
-    "artifactName": "MeshView-Studio-${version}-${arch}-portable.${ext}"
+    "nsis": {
+      "artifactName": "MeshView-Studio-${version}-${arch}-setup.${ext}",
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "MeshView Studio",
+      "uninstallDisplayName": "MeshView Studio",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "language": "2052"
+    },
+    "portable": {
+      "artifactName": "MeshView-Studio-${version}-${arch}-portable.${ext}"
+    }
   }
 }

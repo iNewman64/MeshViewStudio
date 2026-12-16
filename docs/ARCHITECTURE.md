@@ -519,3 +519,9 @@ interface PaneDisplay extends DisplaySettings {
 
 - 删除 `index.html` 中 `.load-meta` 整块（`#stat-load` / `#stat-size`）、`renderModelInfo()` 对两者的所有写入与空态字段、以及 `.load-meta` CSS。右侧模型卡片现在结束在包围盒尺寸；不再显示载入 / 解析耗时或文件大小。
 - `finishPointer` 在 `!d.moved && d.button === 2` 时若 `state.locked` 则调用 `unlockSelection()`；`d.moved` 的右键拖动仍按 `pan` 处理并返回（不清锁）。单击空处的既有 `handleViewportSelection(null)` 也仍会解锁。`pick-empty` 提示改为「悬停读取，单击锁定，Esc 或右键单击解除」；快捷键弹窗加入「右键单击（已锁定时）→ 解除拾取锁定」。E2E 在锁定时检查右键单击 / Esc 解锁、以及锁定状态下右键拖动平移后仍保持锁定再用「解除锁定」按钮清除。
+
+### 20.5 NSIS 安装包与 GitHub Release
+
+- `package.json`：`win.target` 增加 `nsis`（x64）并保留 `portable`；移除全局 `artifactName`，改为 `nsis.artifactName = "MeshView-Studio-${version}-${arch}-setup.${ext}"` 与 `portable.artifactName = "...-portable.${ext}"`。`nsis` 配置为 `oneClick:false`、`perMachine:false`、`allowToChangeInstallationDirectory:true`、创建桌面 / 开始菜单快捷方式、`runAfterFinish:true`、`deleteAppDataOnUninstall:false`、界面语言 `2052`（简体中文）。新增 `npm run pack:installer`（build 后 `electron-builder --win nsis`）；既有 `pack:fast` / `pack:portable` 语义不变。
+- v0.5.0 的 NSIS 产物：`release/MeshView-Studio-0.5.0-x64-setup.exe`（约 102 MB，公共 Release 附件）。本轮测试以 `/S /D=<test-results\installed-r5>` 静默安装到临时目录，安装器退出码 0，检查 `MeshView Studio.exe` 的 ProductVersion = 0.5.0.0，并实测安装后的应用可经 CDP 启动且加载到新界面（版本 0.5.0、自定义 RGB、无示例按钮、打开标签为「打开模型」）；快捷方式与 HKCU Uninstall 项存在，卸载器 `/S` 退出 0 后安装目录、快捷方式与卸载项均无残留。测试路径与临时 profile 已清理；未签名的安装包由 Windows SmartScreen 提示“未知发布者”属于预期。
+- 公共仓库 `https://github.com/iNewman64/MeshViewStudio`（`main` 分支，基线 / Release 标签 `v0.5.0`）。GitHub Release 附件由 `gh release create` 上传：NSIS 安装包为主推荐，同时附带免安装快速 ZIP、单文件便携版与 `SHA256SUMS.txt`。应用代码仓库不纳入 `release/`（大体积二进制被 `.gitignore` 排除），分发以 GitHub Releases 为准；README 的安装版 / ZIP / 便携版下载链接指向 `releases/latest/download/...`。

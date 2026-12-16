@@ -11,6 +11,8 @@ v0.3.0 引入、v0.4.x 起沿用的解决方式分两层：
 1. **分发格式**：推荐的快速 ZIP 包只解压一次，之后直接启动 `MeshView Studio.exe`；`npm run pack:fast` 构建。旧单文件便携版保留，但只适合偶尔使用。
 2. **应用启动**：主窗口立即显示（深色背景与欢迎页一致，不会先闪白屏）；WebGL 上下文 / 着色器 / 默认网格初始化推迟到静态界面首次可绘制之后；7 个着色器程序改为先全部发起编译 / 链接、再统一查询状态，让驱动并行编译。
 
+> v0.5.0 起同时提供 **Windows NSIS 安装包**（GitHub Releases 的主推荐下载）：安装一次后直接运行原生程序，启动阶段与快速 ZIP 解压版相同，均没有旧 portable 的每次自解压成本。本节测量的是免安装快速 ZIP 的启动。
+
 ## 最终交付构建的实测（0.5.0）
 
 测量脚本：[scripts/bench-startup.mjs](../scripts/bench-startup.mjs)。每次运行使用全新 `user-data-dir`（无偏好 / 缓存状态），通过 `--remote-debugging-port` 轮询页面目标：

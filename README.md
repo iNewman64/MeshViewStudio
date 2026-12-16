@@ -2,7 +2,7 @@
 
 **桌面三维网格查看工具 · v0.5.0**
 
-面向 Windows 的高精度网格模型查看与诊断工具（当前支持 Wavefront OBJ，后续扩展 STL / OFF / OSG 等格式），交互方式参考 MeshLab：左键旋转、右键平移、滚轮以光标下的真实网格表面为锚点缩放。支持多边形、三角面、线框、线段与点云；拾取结果读取的是 Float64 原始坐标，不以 GPU 深度缓冲为依据。
+高精度网格模型查看与诊断工具：左键旋转、右键平移、滚轮以光标下的真实网格表面为锚点缩放。支持多边形、三角面、线框、线段与点云；拾取结果读取的是 Float64 原始坐标。
 
 当前版本仍为**只读查看版**：`编辑`、`网格`、`处理` 菜单里的编辑和滤波命令是预留项，查看、拾取、显示、多窗口与视图分割均已可用。
 
@@ -49,7 +49,7 @@
 | 启动速度：换用一次解压的快速版 | 旧 `portable.exe` 每次启动都自解压约 400 MB 到临时目录、退出后删除；检查环境实测约占 11 秒 / 次。新推荐的 **快速 ZIP 包**只需解压一次，之后直接运行 `MeshView Studio.exe`。同一环境测得再次启动到页面目标约 **3.3–3.7 s**、应用就绪约 **4.2–4.3 s**（0.2.0 便携版同环境约 15–17 s；0.3.0 便携版实测亦约 14–21 s）。 |
 | 启动速度：应用内优化 | ① 主窗口立即显示（深色底，与欢迎页一致），不再等 `ready-to-show`；② 把 WebGL 上下文、着色器与默认渲染资源初始化推迟到界面首次可绘制之后，静态界面先出现；③ 7 个着色器程序改成先全部发出编译 / 链接、再统一收取结果，驱动可并行编译：实测编译阶段由约 505 ms 降到约 125–175 ms，光栅器总初始化约 1.0 s → 0.64–0.70 s。 |
 
-详细的启动耗时拆分、测量方法与对比见 [docs/STARTUP.md](docs/STARTUP.md)。日常使用请用快速 ZIP 包；单文件便携版保留作为偶尔临时打开的选择。
+详细的启动耗时拆分、测量方法与对比见 [docs/STARTUP.md](docs/STARTUP.md)。日常使用推荐安装版或快速 ZIP 包；单文件便携版保留作为偶尔临时打开的选择。
 
 ## v0.2.0 改动
 
@@ -79,9 +79,19 @@
 
 ## 快速开始
 
-### 直接运行（推荐：快速解压版）
+### 安装版（推荐）
 
-下载 [release/MeshView-Studio-0.5.0-x64-fast.zip](release/MeshView-Studio-0.5.0-x64-fast.zip)（约 130 MB）。
+在 [GitHub Releases 下载安装包](https://github.com/iNewman64/MeshViewStudio/releases/latest/download/MeshView-Studio-0.5.0-x64-setup.exe)（`MeshView-Studio-0.5.0-x64-setup.exe`，约 98 MB）。
+
+1. 双击安装包，按向导选择安装范围与安装目录，完成安装。
+2. 安装向导会创建桌面快捷方式与开始菜单入口；之后从「开始 → MeshView Studio」或桌面图标启动。
+3. 卸载：Windows「设置 → 应用 → 已安装的应用 → MeshView Studio」，或运行安装目录中的 `Uninstall MeshView Studio.exe`。卸载默认保留用户偏好与最近文件记录。
+
+安装版安装完成后直接运行原生程序，启动速度与快速 ZIP 解压版相同（不会每次启动都解压）。当前安装包未做代码签名，Windows SmartScreen 可能提示“未知发布者”。需要支持 WebGL 2 的显卡和驱动。
+
+### 免安装：快速解压版
+
+在 [GitHub Releases](https://github.com/iNewman64/MeshViewStudio/releases/latest) 下载 `MeshView-Studio-0.5.0-x64-fast.zip`（约 130 MB）。
 
 ```text
 1. 把 ZIP 整个解压到固定文件夹，例如 D:\Apps\MeshView Studio\
@@ -100,7 +110,7 @@
 ### 偶尔使用：单文件便携版
 
 ```text
-release/MeshView-Studio-0.5.0-x64-portable.exe
+MeshView-Studio-0.5.0-x64-portable.exe（见 GitHub Releases 附件）
 ```
 
 - 只有一个 exe，适合放在 U 盘 / 临时机器上偶尔打开；**每次启动**都会先把整个应用解压到临时目录并在退出时删除，因此明显慢于快速 ZIP 包，不作为日常推荐。
@@ -127,7 +137,8 @@ $env:MESHVIEW_DEV_URL = 'http://127.0.0.1:5173'; npm start   # 另一个终端
 npm test                 # 26 个单元测试：解析 / 相机（含正交投影与显隐位姿）/ BVH / 边拓扑
 npm run test:e2e         # 137 项浏览器端 E2E（真实 WebGL 2）
 npm run bench            # 百万三角面基准（首次自动生成 .benchmark-cache/million-grid.obj）
-npm run pack:fast        # 生成推荐的快速 ZIP（win-unpacked 打包）
+npm run pack:installer   # 生成 Windows NSIS 安装包（NSIS）
+npm run pack:fast        # 生成免安装快速 ZIP（win-unpacked 打包）
 npm run pack:portable    # 生成单文件便携 EXE（每次启动自解压）
 npm run docs:screenshots # 重新生成 docs/screenshots 的界面截图
 npm run icons            # 重新生成 build/icon.ico 与 build/icon.png
@@ -318,7 +329,7 @@ meshViewer/
 ├─ tests/                       # Vitest 单元测试 + 夹具（含 backface-pair.obj）
 ├─ public/samples/              # 四个生成样例
 ├─ docs/                        # 架构 / 精度 / 基准 / 截图 / 归档报告
-├─ release/                     # 0.5.0 快速 ZIP + 便携 EXE + win-unpacked
+├─ release/                     # 0.5.0 安装包 + 快速 ZIP + 便携 EXE + win-unpacked
 └─ README.md
 ```
 
@@ -332,7 +343,7 @@ meshViewer/
 - 网格边屏幕分桶按需在相机变化后重建，百万面第一次进入「线段 / 边」模式的悬停可能有一次性构建延迟（与顶点分桶同理）；后台边拓扑本身约 1 秒，期间不影响旋转 / 缩放。
 - 工程多开时每个窗口独立渲染；显存占用按窗口数线性增加。分割视图额外占用一份顶点 / 索引 / 边缓冲与一个 WebGL 上下文。
 - 工程名仅保存在当前窗口会话（没有工程文件格式），重开窗口回到「未命名工程」；各视口的显示状态在窗口内独立，关闭窗口 / 重启应用时只把当时活动视口的显示偏好写入全局偏好，分割布局与投影不持久化。
-- 未做签名；提供快速 ZIP 与 NSIS 单文件便携目标，无 MSI 安装包。窗口偏好与最近打开按用户配置目录共享，工程场景不共享。
+- 未做签名；提供 NSIS 安装包、快速 ZIP 与 NSIS 单文件便携目标，无 MSI 安装包。窗口偏好与最近打开按用户配置目录共享，工程场景不共享。
 - 快速 ZIP 第一次解压约需 10 s、占用约 400 MB 磁盘；解压后首次启动可能受系统实时扫描影响。启动耗时随机器、SSD / 磁盘缓存与安全软件差异较大；本页数据来自当前检查机，不是所有机器的保证值。
 - 原生文件 / 保存对话框路径未由自动化覆盖（文件读取、路径打开与剪贴板 IPC 已实测）；渲染只在 ANGLE D3D11、SwiftShader 与 RTX 3090 + Electron 桌面窗口上做过验证。
 
