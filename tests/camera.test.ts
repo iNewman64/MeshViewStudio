@@ -225,4 +225,42 @@ describe('OrbitCamera', () => {
     expect(depthStep).toBeLessThan(1e-8);
     expect(cam.far - cam.near).toBeLessThan(1e-4); // zoomed-in slab no longer covers the full scene
   });
+
+  it('setSceneBounds updates visibility clipping without moving the camera or changing its zoom guards', () => {
+    const cam = new OrbitCamera();
+    cam.resetView([0, 0, 0], Math.SQRT1_2, 866 / 785);
+    const point: [number, number, number] = [0.2, -0.15, 0.3];
+    for (let i = 0; i < 60; i++) cam.zoomTowardPoint(0.72, point);
+    expect(cam.distance).toBeLessThan(4e-6);
+    const before = {
+      distance: cam.distance,
+      target: [...cam.target],
+      yaw: cam.yaw,
+      pitch: cam.pitch,
+      minDistance: cam.minDistance,
+      maxDistance: cam.maxDistance,
+    };
+
+    // A visibility change may replace the scene bounds (and therefore the clip range), but
+    // it must not re-clamp the tightly zoomed pose or rewrite the zoom guards. Replacing
+    // the old fallback radius=1 would clamp this camera from ~3.5e-6 to 5e-6.
+    cam.setSceneBounds([0.1, 0, -0.1], 1);
+    expect(cam.distance).toBe(before.distance);
+    expect(cam.target).toEqual(before.target);
+    expect(cam.yaw).toBe(before.yaw);
+    expect(cam.pitch).toBe(before.pitch);
+    expect(cam.minDistance).toBe(before.minDistance);
+    expect(cam.maxDistance).toBe(before.maxDistance);
+    expect(cam.sceneRadius).toBe(1);
+    expect(cam.sceneCenter).toEqual([0.1, 0, -0.1]);
+    expect(cam.near).toBeGreaterThan(0);
+    expect(cam.far).toBeGreaterThan(cam.near);
+
+    // Showing the previous model again restores the same bounds; pose is still identical.
+    cam.setSceneBounds([0, 0, 0], Math.SQRT1_2);
+    expect(cam.distance).toBe(before.distance);
+    expect(cam.target).toEqual(before.target);
+    expect(cam.yaw).toBe(before.yaw);
+    expect(cam.pitch).toBe(before.pitch);
+  });
 });

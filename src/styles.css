@@ -1990,38 +1990,6 @@ html:not(.is-desktop) .titlebar {
   color: #6f8da6;
 }
 
-.all-hidden {
-  position: absolute;
-  inset: 0;
-  z-index: 5;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  background: rgba(10, 16, 23, 0.38);
-  text-align: center;
-  color: #a5bcd1;
-}
-
-.all-hidden-ico {
-  display: inline-flex;
-  color: #7996b0;
-  margin-bottom: 5px;
-}
-
-.all-hidden strong {
-  color: #d9e7f2;
-  font-size: 15px;
-  font-weight: 550;
-}
-
-.all-hidden p {
-  margin: 0 0 9px;
-  color: #819bb2;
-  font-size: 11px;
-}
-
 /* ───────────────────────── Loading + drop overlays ───────────────────────── */
 .loading-card {
   position: absolute;
@@ -3329,8 +3297,13 @@ html:not(.is-desktop) .titlebar {
 }
 
 .view-grid.split .view-pane.active {
-  outline: 1px solid rgba(122, 215, 206, 0.4);
-  outline-offset: -1px;
+  outline: 2px solid rgba(133, 230, 218, 0.68);
+  outline-offset: -2px;
+}
+
+.view-grid.split .view-pane.active .vp-chip {
+  border-color: rgba(133, 230, 218, 0.42);
+  color: #e0faf6;
 }
 
 .viewport-canvas {

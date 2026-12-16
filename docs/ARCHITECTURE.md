@@ -1,6 +1,6 @@
 # MeshView Studio 架构说明
 
-版本 0.4.0 · 只读高精度查看版
+版本 0.4.1 · 只读高精度查看版
 
 ## 1. 设计目标
 
@@ -10,7 +10,7 @@ MeshView Studio 的第一版要在桌面端把三件事做扎实：
 2. **显示准确**：从 `1e+30` 到 `1e-30` 的几何数量级、`1e-8` 的超薄层间距、10 位小数坐标显示都不失真；GPU 画面与 CPU 拾取严格对齐。
 3. **便于演化**：解析、数据契约、拾取、相机、渲染、UI 与桌面壳解耦，编辑 / 处理菜单作为显式预留接口存在，不把“查看器”写死成最终形态。
 
-非目标（v0.4.0）：网格修改内核、贴图渲染、PLY / STL、多选、撤销栈与工程文件。
+非目标（v0.4.1）：网格修改内核、贴图渲染、PLY / STL、多选、撤销栈与工程文件。
 
 ## 2. 总览
 
@@ -323,7 +323,7 @@ far    = D + max(fitPad, 12 * D)
 
 - 相机 `viewRotationParts` 矩阵 × 向量等于与 basis 的点积；`rayFromScreen` 原点在所有像素一致；`project` 与 `rayFromScreen` 互为逆；`zoomTowardPoint` 保持屏幕坐标不变。
 - E2E 在 1e-8 薄片上先验证俯视读 `z=1e-8`，再以内部像素为锚点连续 45 次滚轮（每档中途读光标处 `gl.readPixels` 与相机距离，镜头缩至 <1e-5 世界单位），断言无背景穿透、读数一直为上层，随后翻转到下方读 `z=0`。
-- E2E 的 115 项检查（v0.4.0）覆盖界面、菜单、文件树、IO 反馈以及背面明暗、网格边拾取、极限缩放回归、视图分割、多窗口独立场景、中键双击适应视图、正交投影、工作区 / 工程树与按视口独立显示。
+- E2E 的 119 项检查（v0.4.1）覆盖界面、菜单、文件树、IO 反馈以及背面明暗、网格边拾取、极限缩放回归、视图分割、多窗口独立场景、中键双击适应视图、正交投影、工作区 / 工程树、按视口独立显示与 v0.4.1 的点击选择 / 显隐位姿回归。
 
 ## 13. 扩展路线图
 
@@ -368,7 +368,7 @@ far    = D + max(fitPad, 12 * D)
 
 ### 16.2 同一窗口的多视口（分割）
 
-`MeshViewApp.panes: ViewPane[]` 代替了单个 camera / picker / renderer 字段。`ViewPane` 包含：独立的 DOM 根（`.view-pane`）、canvas、`MeshRenderer`（独立 WebGL2 上下文）、`OrbitCamera`、`ScenePicker`、当前 stats 与覆盖层引用（axis svg、crumb、stats chip、marker）。app 的 `camera / picker / renderer` getter 指向 `activePaneIndex` 对应的视口，因此既有的菜单 / 工具栏 / 快捷键全部只作用于活动视口；`activePaneIndex` 由 pointerenter / pointerdown 更新，并有细边框标识。渲染循环逐 pane 渲染同一模型列表，但使用各自相机、各自显示设置（v0.4.0 起）与 `SelectionOverlay`（全局锁定选择在两个视口都高亮）。
+`MeshViewApp.panes: ViewPane[]` 代替了单个 camera / picker / renderer 字段。`ViewPane` 包含：独立的 DOM 根（`.view-pane`）、canvas、`MeshRenderer`（独立 WebGL2 上下文）、`OrbitCamera`、`ScenePicker`、当前 stats 与覆盖层引用（axis svg、crumb、stats chip、marker）。app 的 `camera / picker / renderer` getter 指向 `activePaneIndex` 对应的视口，因此既有的菜单 / 工具栏 / 快捷键全部只作用于活动视口；v0.4.1 起 `activePaneIndex` 仅由点击更新（canvas pointerdown 或 pane 内非 canvas UI 的 pointerdown），不再由 pointerenter / pointermove 或滚轮切换；分割时活动 pane 有 2 px 高亮边框。渲染循环逐 pane 渲染同一模型列表，但使用各自相机、各自显示设置（v0.4.0 起）与 `SelectionOverlay`（全局锁定选择在两个视口都高亮）。
 
 `view-grid` 用 CSS Grid 排列两个 pane：`.split-h` 是两行（上下），`.split-v` 是两列（左右）。新 pane 复制创建时活动 pane 的相机（`OrbitCamera.copyFrom`），随后独立。`makePane` 会为新 picker 重新登记场景模型，并注入 app 持有的 `bvhData` / `edgeData` Map 的引用结果（BVHIndex 只包装同一份 typed array，不复制节点；每个视口只重建自己的屏幕桶）。workers 只启动一套；结果到达后通过 `for pane` 分发给全部 picker。`取消视图分割` 移除第二 pane DOM，释放其 WebGL 上下文；相机布局不写入偏好。激活第二视口后，F / R / 视图预设作用于它；两个视口都能面 / 点 / 边拾取，写入同一个工程全局的 locked / hover 状态。
 
@@ -385,11 +385,11 @@ far    = D + max(fitPad, 12 * D)
 
 ### 16.4 多视口下的输入与状态
 
-`bindPaneInput(pane)` 为每个 pane 绑定 pointerdown/move/up、pointerenter/leave、wheel 与视角预设按钮。`setActivePane(index)` 切换活动 pane，清空旧 hover、取消 hover 计时器并更新边框、检查器与性能读数。拖动状态 `DragState.paneIndex` 与事件闭包绑定到发起 pane；缩放锚点仍先在该 pane 自己的相机 / picker 上做面 / 边拾取，再 `zoomTowardPoint`。`updateMarkers()` 在每个 pane 用各自相机投影全局 locked 点（两个视口都显示锁定图钉），hover 十字只在活动 pane 显示。`getDebug().cameras[]` 暴露每个 pane 的相机；`pickAtLocal(x, y, paneIndex)` 与 `projectPoint(p, paneIndex)` 可指定 pane。
+`bindPaneInput(pane)` 为每个 pane 绑定 pointerdown/move/up、pointerenter/leave、wheel 与视角预设按钮。`setActivePane(index)` 切换活动 pane，清空旧 hover、取消 hover 计时器并更新边框、检查器与性能读数。v0.4.1 起 pointermove / pointerenter 对非活动 pane 直接忽略（不修改 pointer / hover、相机或活动态），wheel 只有在点击后的活动 pane 中才生效；canvas pointerdown 与 pane 内非 canvas UI 的 pointerdown 才调用 `setActivePane`。拖动状态 `DragState.paneIndex` 与事件闭包绑定到发起 pane；缩放锚点仍先在该 pane 自己的相机 / picker 上做面 / 边拾取，再 `zoomTowardPoint`。`updateMarkers()` 在每个 pane 用各自相机投影全局 locked 点（两个视口都显示锁定图钉），hover 十字只在活动 pane 显示。`getDebug().cameras[]` 暴露每个 pane 的相机；`pickAtLocal(x, y, paneIndex)` 与 `projectPoint(p, paneIndex)` 可指定 pane。
 
 ### 16.5 视图裁剪与缩放安全边界
 
-`OrbitCamera` 增加 `sceneCenter`，`fit()` / `setSceneBounds()` 同步设置；可见性改变时 app 调用 `syncSceneBounds()` 更新每个 pane 的相机（不重置视角）。`updateClip()` 以 `targetOffset = |target - sceneCenter|`：
+`OrbitCamera` 增加 `sceneCenter`，`fit()` / `setSceneBounds()` 同步设置；可见性改变时 app 调用 `syncSceneBounds()` 更新每个 pane 的裁剪边界（不移动相机；v0.4.1 进一步改为不改缩放保护与距离）。`updateClip()` 以 `targetOffset = |target - sceneCenter|`：
 
 ```
 nearPad = max(1.25R, targetOffset + 1.15R)
@@ -430,7 +430,7 @@ pointerdown 早先已调用 `setActivePane(pane.index)`，因此分割视图下�
 
 ### 17.3 分发：快速 ZIP 取代每次自解压
 
-新增 `scripts/package-fast.mjs` / `npm run pack:fast`：先 `npm run pack:dir`，在 `release/win-unpacked` 写入 `使用说明.txt`，再 `Compress-Archive -CompressionLevel Optimal` 生成 `release/MeshView-Studio-0.4.0-x64-fast.zip`（约 130 MB，解压后约 400 MB）。用户解压一次后直接运行 `MeshView Studio.exe`；不再有 portable NSIS 每次启动的 `RMDir /r` → 解压 → 退出清理步骤。原 `pack:portable` 保留作临时单文件用途。`scripts/bench-startup.mjs` / `npm run bench:startup` 通过 CDP 轮询 `app://bundle` 页面目标与 `window.__meshview` 测量 target / app-ready 时间并保存 `test-results/startup.json`。详细实测与误差来源见 [STARTUP.md](STARTUP.md)。
+新增 `scripts/package-fast.mjs` / `npm run pack:fast`：先 `npm run pack:dir`，在 `release/win-unpacked` 写入 `使用说明.txt`，再 `Compress-Archive -CompressionLevel Optimal` 生成 `release/MeshView-Studio-0.4.1-x64-fast.zip`（约 130 MB，解压后约 400 MB）。用户解压一次后直接运行 `MeshView Studio.exe`；不再有 portable NSIS 每次启动的 `RMDir /r` → 解压 → 退出清理步骤。原 `pack:portable` 保留作临时单文件用途。`scripts/bench-startup.mjs` / `npm run bench:startup` 通过 CDP 轮询 `app://bundle` 页面目标与 `window.__meshview` 测量 target / app-ready 时间并保存 `test-results/startup.json`。详细实测与误差来源见 [STARTUP.md](STARTUP.md)。
 
 ## 18. v0.4.0 增量：正交投影、工作区 / 工程树、按视口显示
 
@@ -477,7 +477,20 @@ interface PaneDisplay extends DisplaySettings {
 ```
 
 - `displayPrefs` 保存启动偏好，主 pane 的 `newDisplay()` 以它为初值；`createSecondaryPane()` 以当前活动 pane 的 `display` 克隆（`hidden` / `colors` 深拷贝），因此分割瞬间两个视口外观相同，之后各自独立。`app.display` getter 指向活动 pane（renderer 初始化前的同步 UI 回退到 `displayPrefs` 的临时视图，不抛错）。
-- `setStyle / toggleDisplay / setBackground / setActiveModelColor / toggleModelVisibility / showAllModels` 只改 `display`（活动 pane）；`savePrefs()` 把活动 pane 的显示偏好写入窗口共享偏好（下次启动 / 新窗口的默认显示），并不影响其它 pane。`syncDisplayControls / syncBackgroundControls / renderTree / renderModelInfo / menuState / getState` 均读取活动 pane。浅色背景的 DOM 类从 `.viewport-wrap` 改到每个 pane 的 `.view-pane.light-bg`，对应 CSS 已按 pane 重定向。
+- `setStyle / toggleDisplay / setBackground / setActiveModelColor / toggleModelVisibility` 只改 `display`（活动 pane）；`savePrefs()` 把活动 pane 的显示偏好写入窗口共享偏好（下次启动 / 新窗口的默认显示），并不影响其它 pane。`syncDisplayControls / syncBackgroundControls / renderTree / renderModelInfo / menuState / getState` 均读取活动 pane。浅色背景的 DOM 类从 `.viewport-wrap` 改到每个 pane 的 `.view-pane.light-bg`，对应 CSS 已按 pane 重定向。
 - 渲染 / 拾取仍拿到完整模型列表，不因隐藏而 dispose 某 pane 的 GPU 缓冲；`paneModels(pane)` 生成浅拷贝，仅把 `visible` 与 `color` 替换为该 pane 的设置（无覆盖时直接复用原对象）。`renderNow` 对每个 pane 使用 `renderSettings(pane)` 与其自己的模型状态；`ScenePicker.pick` 继续按 `model.visible` 过滤，颜色覆盖只影响渲染。`isModelVisible / modelColor / paneHasVisible(pane)` 与 `paneModels` 是唯一入口，旧的 `model.visible` 全局切换不再直接使用。
-- 视口可见性参与场景与相机边界：`visibleBounds(pane)`、`syncSceneBounds()`、载入模型时的 `hadVisible` 记录（逐 pane）、移除 / `fitModel` / after-removal 都按各自可见集合处理。隐藏活动 pane 的某个模型时若它是 locked 模型会清掉全局锁；全局 locked 图钉在可见该模型的 pane 中继续投影显示。
-- `setActivePane` 现在调用 `syncAllUi()`，所以点击 / 悬停切换视口后，工具栏样式、叠加、背景、投影按钮、工程树眼睛 / 隐藏状态、检查器色块与菜单勾选都会切换为那个 pane 的显示状态；`syncAllUi` 已挂接在两个 pane 共用的事件上。`getState()` 增加 `paneDisplays[]` / `paneStats[]` / `visibleModelIds` / `orthographic` 供 E2E 验证独立状态，同时保留原有的活动 pane 字段（`style / backgroundColor / ...`）以兼容旧断言。
+- 视口可见性参与场景边界：`visibleBounds(pane)`、`syncSceneBounds()`、载入模型时的 `hadVisible` 记录（逐 pane）、移除 / `fitModel` / after-removal 都按各自可见集合处理。隐藏活动 pane 的某个模型时若它是 locked 模型会清掉全局锁；全局 locked 图钉在可见该模型的 pane 中继续投影显示。
+- `setActivePane` 现在调用 `syncAllUi()`，所以点击切换视口后，工具栏样式、叠加、背景、投影按钮、工程树眼睛 / 隐藏状态、检查器色块与菜单勾选都会切换为那个 pane 的显示状态；`syncAllUi` 已挂接在两个 pane 共用的事件上。`getState()` 增加 `paneDisplays[]` / `paneStats[]` / `visibleModelIds` / `orthographic` 供 E2E 验证独立状态，同时保留原有的活动 pane 字段（`style / backgroundColor / ...`）以兼容旧断言。
+
+## 19. v0.4.1 修正：点击选择视口、空场景、可见性不移动相机
+
+### 19.1 只有点击才选中视口
+
+- `bindPaneInput` 的 `pointermove` / `pointerenter` 不再调用 `setActivePane`。非活动 pane 上的 pointermove / pointerenter 直接返回，不写 `state.pointer` / `pointerInside` / hover；`wheel` 在非活动 pane 上直接返回（不 preventDefault、不缩放）。只有 canvas `pointerdown`（左 / 中 / 右键）或 pane 内非 canvas UI（标签、预设按钮等）的 `pointerdown` / 预设 `click` 调用 `setActivePane`。canvas pointerdown 在切换后把 pointer 坐标与 `pointerInside=true` 写入，随后照常进入 orbit / pan / pick；滚轮要点击激活后才作用于该 pane。
+- `.view-grid.split .view-pane.active` 从 1 px / 0.4 alpha 改为 `outline: 2px solid rgba(133,230,218,0.68); outline-offset:-2px`，并给活动 pane 的 `.vp-chip` 增加同色系边框 / 文字色；非活动 pane 无 outline。E2E 在悬停后断言 active 仍为 0，滚轮后两 pane 距离不变；点击第二 pane 空白区后 active=1、只有 `#pane-secondary` 带 active 类、computed outline width ≥ 2 px 且颜色为高亮青色、另一 pane outline 为 0 px。
+
+### 19.2 全部隐藏 = 普通空场景，重新显示不动相机
+
+- 删除 `#all-hidden` 遮罩、`#btn-show-all` 按钮与 `.all-hidden*` CSS；`syncWelcomeState` 不再切换任何全隐提示，`showAllModels()` 删除。全部隐藏时 `#welcome.hidden` 仍为 true（有模型）、空场景正常绘制背景 / 参考网格、pane stats triangles=0，没有 modal / 遮罩；在工程树中点击眼睛图标重新显示模型即可。
+- 问题根因：`syncSceneBounds()` 在无可见模型时曾调用 `camera.setSceneBounds([0,0,0], 1)`，`setSceneBounds` 又调用 `setSceneRadius(1)`，把深度缩放后的距离钳到 `5e-6`（若原场景半径 < 1，原下限更小）；重新显示时场景半径恢复、但距离已改变。现在 `syncSceneBounds` 对无可见模型的 pane **跳过** `setSceneBounds`，保留上次边界；`OrbitCamera.setSceneBounds()` 只更新 `sceneCenter / sceneRadius` 并 `updateClip()`，不调用 `setSceneRadius`，因此不改写 `minDistance / maxDistance`，不钳制 `distance`，也不动 target / yaw / pitch。`fit()` / 载入 / 移除仍走 `setSceneRadius` / `fit` 更新保护值与边界；用户按 `F` / `R` 仍会显式重新适应。
+- E2E 回归使用正交深缩放 45 档后的 1e-8 薄片（distance ≈ 3.6e-6，低于 old fallback `5e-6`）：隐藏前、全部隐藏后、重新显示后比较相机 `distance / target / yaw / pitch / near / far / minDistance / maxDistance / sceneCenter / sceneRadius / projection` 全部一致；隐藏中确认无 `#all-hidden` / `#btn-show-all`、`triangles=0`、welcome 仍隐藏。`tests/camera.test.ts` 新增 `setSceneBounds` 不钳制极近相机、不改缩放保护、不改变位姿的单元断言（总计 26 项单测）。E2E 总计 119 项。

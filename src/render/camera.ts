@@ -91,10 +91,16 @@ export class OrbitCamera {
     this.distance = clamp(this.distance, this.minDistance, this.maxDistance);
   }
 
-  /** Update scene bounds without moving the camera (used after visibility changes). */
+  /**
+   * Update the scene bounds used for clipping after a visibility toggle. This deliberately
+   * does NOT clamp distance or recompute minDistance / maxDistance: hiding and re-showing a
+   * model must leave the camera pose (and the current zoom) exactly where it was. The zoom
+   * guards are refreshed by the next fit / load / removal, never by a visibility toggle.
+   */
   setSceneBounds(center: readonly number[], radius: number): void {
+    const r = Number.isFinite(radius) && radius > 0 ? radius : 1;
     this.sceneCenter = [center[0], center[1], center[2]];
-    this.setSceneRadius(radius);
+    this.sceneRadius = r;
     this.updateClip();
   }
 

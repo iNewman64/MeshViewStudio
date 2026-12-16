@@ -1,6 +1,6 @@
 {
   "name": "meshview-studio",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "description": "MeshView Studio — 面向大规模网格的高精度桌面 3D 查看与诊断工作台",
   "author": "MeshView Studio",

@@ -616,7 +616,6 @@ class MeshViewApp {
       if (el.classList.contains('loading-spin')) return 19;
       if (el.classList.contains('tree-empty-ico')) return 20;
       if (el.classList.contains('pick-empty-ico')) return 18;
-      if (el.classList.contains('all-hidden-ico')) return 34;
       if (el.classList.contains('drop-ico')) return 36;
       if (el.classList.contains('inspector-footnote')) return 14;
       return 16;
@@ -1003,7 +1002,6 @@ class MeshViewApp {
     on('btn-screenshot', () => {
       void this.saveScreenshot();
     });
-    on('btn-show-all', () => this.showAllModels(this.panes[0]));
     on('btn-clear-recent', () => {
       this.state.recent = [];
       this.saveRecent();
@@ -1222,6 +1220,9 @@ class MeshViewApp {
         e.preventDefault();
         if (e.button !== 1) this.lastMiddleClick = null;
         this.setActivePane(pane.index);
+        const [px, py] = localPoint(e);
+        this.state.pointer = [px, py];
+        this.state.pointerInside = true;
         canvas.focus({ preventScroll: true });
         const pan = e.button === 1 || e.button === 2 || (e.button === 0 && e.shiftKey);
         this.drag = {
@@ -1247,7 +1248,9 @@ class MeshViewApp {
 
     canvas.addEventListener('pointermove', (e) => {
       if (!pane.renderer) return;
-      if (this.activePaneIndex !== pane.index) this.setActivePane(pane.index);
+      // Splitting a viewport never changes the active pane by hover. Only a click selects
+      // a viewport; inactive panes ignore pointer movement and wheel input.
+      if (this.activePaneIndex !== pane.index) return;
       const [x, y] = localPoint(e);
       this.state.pointer = [x, y];
       this.state.pointerInside = x >= 0 && y >= 0 && x <= pane.renderer.viewportWidth && y <= pane.renderer.viewportHeight;
@@ -1324,7 +1327,7 @@ class MeshViewApp {
     canvas.addEventListener('pointerup', finishPointer);
     canvas.addEventListener('pointercancel', finishPointer);
     canvas.addEventListener('pointerenter', (e) => {
-      this.setActivePane(pane.index);
+      if (this.activePaneIndex !== pane.index) return;
       this.state.pointerInside = true;
       const [x, y] = localPoint(e);
       this.state.pointer = [x, y];
@@ -1345,9 +1348,9 @@ class MeshViewApp {
       'wheel',
       (e) => {
         if (!pane.renderer) return;
+        if (this.activePaneIndex !== pane.index) return;
         e.preventDefault();
         if (!this.paneHasVisible(pane)) return;
-        this.setActivePane(pane.index);
         const [x, y] = localPoint(e);
         this.state.pointer = [x, y];
         this.state.pointerInside = true;
@@ -1375,6 +1378,11 @@ class MeshViewApp {
       if (!btn?.dataset.preset) return;
       this.setActivePane(pane.index);
       this.setViewPreset(btn.dataset.preset as ViewPreset);
+    });
+    // A click on any non-canvas part of an inactive pane (crumbs, chips, labels, presets)
+    // also selects that viewport. Canvas pointerdown handles left / middle / right there.
+    wrap.addEventListener('pointerdown', (e) => {
+      if (e.button === 0 && e.target !== canvas) this.setActivePane(pane.index);
     });
   }
 
@@ -1753,9 +1761,7 @@ class MeshViewApp {
 
   private syncWelcomeState(): void {
     const hasModels = this.state.models.length > 0;
-    const hasVisible = this.panes[0] ? this.paneHasVisible(this.panes[0]) : false;
     $('welcome').hidden = hasModels || Boolean(this.state.loading);
-    $('all-hidden').hidden = !(hasModels && !hasVisible);
     $('tree-shell').hidden = false;
     $('tree-empty').hidden = hasModels;
     $('tree-count').textContent = String(this.state.models.length);
@@ -2097,13 +2103,6 @@ class MeshViewApp {
     if (this.state.pointerInside) this.queueHoverPick();
   }
 
-  private showAllModels(pane: ViewPane = this.view): void {
-    pane.display.hidden.clear();
-    this.syncSceneBounds();
-    this.refreshSceneUi();
-    if (pane.index === this.activePaneIndex && this.state.pointerInside) this.queueHoverPick();
-  }
-
   private removeModel(id: string): void {
     const idx = this.state.models.findIndex((m) => m.id === id);
     if (idx < 0) return;
@@ -2199,7 +2198,8 @@ class MeshViewApp {
     for (const pane of this.panes) {
       const b = this.visibleBounds(pane);
       if (b) pane.camera.setSceneBounds(b.center, b.radius);
-      else pane.camera.setSceneBounds([0, 0, 0], 1);
+      // With nothing visible, keep the last bounds. The next show recomputes the exact
+      // visible bounds without touching distance / target / yaw / pitch.
       pane.picker.invalidate();
     }
   }

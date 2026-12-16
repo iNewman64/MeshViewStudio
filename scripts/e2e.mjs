@@ -952,6 +952,49 @@ try {
   } else {
     check('正交投影深缩放仍区分 1e-8 薄层（找到采样点）', false, 'no sampling point');
   }
+  // Hiding every model must not reset / clamp the tightly zoomed camera, must show a normal
+  // empty scene (no dedicated all-hidden message), and showing the model again must keep
+  // the exact same camera pose.
+  const cameraBeforeHide = await page.evaluate(() => window.__meshview.getDebug().camera);
+  const cameraEqual = (a, b) =>
+    Math.abs(a.distance - b.distance) <= Math.max(1e-18, a.distance * 1e-12) &&
+    a.target.every((v, i) => Math.abs(v - b.target[i]) <= Math.max(1e-12, Math.abs(v) * 1e-12)) &&
+    ['yaw', 'pitch', 'near', 'far', 'minDistance', 'maxDistance', 'sceneRadius'].every((key) => a[key] === b[key]) &&
+    a.sceneCenter.every((v, i) => a.sceneCenter[i] === b.sceneCenter[i]) &&
+    a.projection === b.projection;
+  await page.locator('.tree-model .mini-icon.eye').first().click();
+  await page.waitForTimeout(280);
+  const hiddenAll = await page.evaluate(() => {
+    const s = window.__meshview.getState();
+    return {
+      camera: window.__meshview.getDebug().camera,
+      visible: s.visibleModelIds,
+      triangles: s.paneStats[0]?.triangles ?? null,
+      allHiddenElement: document.getElementById('all-hidden') !== null,
+      showAllButton: document.getElementById('btn-show-all') !== null,
+      welcomeHidden: document.getElementById('welcome').hidden,
+      modalHidden: document.getElementById('modal-backdrop').hidden,
+    };
+  });
+  check(
+    '全部隐藏后照常显示空场景，无全隐藏提示遮罩',
+    hiddenAll.visible.length === 0 &&
+      hiddenAll.triangles === 0 &&
+      !hiddenAll.allHiddenElement &&
+      !hiddenAll.showAllButton &&
+      hiddenAll.welcomeHidden === true &&
+      hiddenAll.modalHidden === true,
+    JSON.stringify({ visible: hiddenAll.visible, triangles: hiddenAll.triangles, allHiddenElement: hiddenAll.allHiddenElement, showAllButton: hiddenAll.showAllButton, welcomeHidden: hiddenAll.welcomeHidden }),
+  );
+  check('全部隐藏不会移动 / 钳制相机（保持深度缩放的位姿与深度保护）', cameraEqual(cameraBeforeHide, hiddenAll.camera), JSON.stringify({ before: cameraBeforeHide, hidden: hiddenAll.camera }));
+  await page.locator('.tree-model .mini-icon.eye').first().click();
+  await page.waitForTimeout(280);
+  const shownAgain = await page.evaluate(() => ({ camera: window.__meshview.getDebug().camera, visible: window.__meshview.getState().visibleModelIds, allHiddenElement: document.getElementById('all-hidden') !== null }));
+  check(
+    '重新显示模型后相机位置维持不变，模型回到当前视图',
+    shownAgain.visible.length === 1 && cameraEqual(cameraBeforeHide, shownAgain.camera) && !shownAgain.allHiddenElement,
+    JSON.stringify({ before: cameraBeforeHide, shown: shownAgain.camera, visible: shownAgain.visible }),
+  );
   await page.close();
 
   // ── 13. Workspace / project tree: new-window plus, rename, add, collapse ──
@@ -1117,12 +1160,54 @@ try {
     JSON.stringify(initialDisplays),
   );
   const sboxPer = await page.locator('#pane-secondary canvas').boundingBox();
-  await page.mouse.move(sboxPer.x + 80, sboxPer.y + 70);
-  await page.mouse.down();
-  await page.mouse.move(sboxPer.x + 84, sboxPer.y + 72, { steps: 3 });
-  await page.mouse.up();
+  await page.mouse.move(sboxPer.x + sboxPer.width * 0.5, sboxPer.y + sboxPer.height * 0.5);
+  await page.waitForTimeout(200);
+  const hoverState = await page.evaluate(() => ({
+    active: window.__meshview.getState().activePane,
+    activeIds: [...document.querySelectorAll('.view-pane.active')].map((el) => el.id),
+    distances: window.__meshview.getDebug().cameras.map((c) => c.distance),
+  }));
+  await page.mouse.wheel(0, -200);
+  await page.waitForTimeout(200);
+  const afterWheelOnInactive = await page.evaluate(() => ({
+    active: window.__meshview.getState().activePane,
+    distances: window.__meshview.getDebug().cameras.map((c) => c.distance),
+  }));
+  check(
+    '悬停未点击的视口不会成为活动视口，滚轮也不会操作它',
+    hoverState.active === 0 &&
+      hoverState.activeIds.length === 1 &&
+      hoverState.activeIds[0] === 'pane-primary' &&
+      afterWheelOnInactive.active === 0 &&
+      JSON.stringify(hoverState.distances) === JSON.stringify(afterWheelOnInactive.distances),
+    JSON.stringify({ hoverState, afterWheelOnInactive }),
+  );
+  await page.mouse.click(sboxPer.x + 12, sboxPer.y + sboxPer.height - 16);
   await page.waitForTimeout(260);
-  check('点击 / 拖动进入第二视口使其成为活动视口', (await page.evaluate(() => window.__meshview.getState().activePane)) === 1);
+  const selectedSecondary = await page.evaluate(() => {
+    const pane = document.getElementById('pane-secondary');
+    const other = document.getElementById('pane-primary');
+    const st = getComputedStyle(pane);
+    return {
+      active: window.__meshview.getState().activePane,
+      activeIds: [...document.querySelectorAll('.view-pane.active')].map((el) => el.id),
+      outlineWidth: st.outlineWidth,
+      outlineColor: st.outlineColor,
+      inactiveOutlineWidth: getComputedStyle(other).outlineWidth,
+      locked: window.__meshview.getState().locked,
+    };
+  });
+  check(
+    '必须点击才选中第二视口，活动视口外框略高亮',
+    selectedSecondary.active === 1 &&
+      selectedSecondary.activeIds.length === 1 &&
+      selectedSecondary.activeIds[0] === 'pane-secondary' &&
+      parseFloat(selectedSecondary.outlineWidth) >= 2 &&
+      selectedSecondary.outlineColor.includes('133, 230, 218') &&
+      parseFloat(selectedSecondary.inactiveOutlineWidth) === 0 &&
+      selectedSecondary.locked === null,
+    JSON.stringify(selectedSecondary),
+  );
   const primaryStatsBefore = (await paneStatsOf())[0];
   await page.locator('#btn-projection').click();
   await page.waitForTimeout(240);
