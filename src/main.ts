@@ -1,3 +1,6 @@
+import { pickProperties } from './ui/pickProperties';
+import { AuditWindow } from './ui/auditWindow';
+import { version } from '../package.json';
 import './styles.css';
 import type {
   ColorPreset,
@@ -18,7 +21,6 @@ import {
   formatBytes,
   formatCoordinate,
   formatCount,
-  formatCountCompact,
   formatDuration,
   formatNormal,
   formatSignedCompact,
@@ -80,7 +82,6 @@ const SECONDARY_PANE_HTML = [
   '<canvas class="viewport-canvas" tabindex="0" aria-label="三维模型视图 2"></canvas>',
   '<div class="vp-top-left">',
   '  <div class="vp-chip"><span class="live-dot"></span><span class="vp-view-label" data-view-label>视图 2 · 透视</span></div>',
-  '  <div class="vp-crumb">场景 / 未命名工程</div>',
   '</div>',
   '<div class="vp-top-right">',
   '  <div class="axis-card"><svg class="axis-gizmo" viewBox="0 0 100 100" aria-label="方向指示器"></svg></div>',
@@ -145,7 +146,6 @@ interface ViewPane {
   picker: ScenePicker;
   lastStats: RenderStats | null;
   axis: SVGSVGElement;
-  crumb: HTMLElement;
   viewLabel: HTMLElement;
   statsChip: HTMLElement;
   markerHover: HTMLElement;
@@ -281,12 +281,6 @@ function pickIdentity(info: PickedInfo | null): string {
   return `${info.modelId}|line|${info.segmentIndex}`;
 }
 
-function polygonKey(info: PickedInfo | null): string {
-  if (!info) return '';
-  if (info.kind === 'face') return `${info.modelId}|face|${info.faceIndex}`;
-  return pickIdentity(info);
-}
-
 function samePoint(a: readonly number[], b: readonly number[]): boolean {
   return a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
 }
@@ -379,7 +373,11 @@ class MeshViewApp {
     projectTreeOpen: true,
   };
 
-  private readonly expanded = new Set<string>();
+  private readonly audit = new AuditWindow(
+    $('workspace'), () => this.scheduleRender(),
+    id => { if (this.display.hidden.has(id)) this.toggleModelVisibility(id); },
+    message => this.showToast(message, 'info', undefined, 2400),
+  );
   private drag: DragState | null = null;
   private currentJob: LoadJob | null = null;
   private requestSeq = 0;
@@ -668,7 +666,6 @@ class MeshViewApp {
   private initStaticIcons(): void {
     const sizeFor = (el: HTMLElement): number => {
       if (el.classList.contains('loading-spin')) return 19;
-      if (el.classList.contains('tree-empty-ico')) return 20;
       if (el.classList.contains('pick-empty-ico')) return 18;
       if (el.classList.contains('drop-ico')) return 36;
       if (el.classList.contains('inspector-footnote')) return 14;
@@ -679,7 +676,6 @@ class MeshViewApp {
       if (name) el.innerHTML = icon(name, sizeFor(el));
     });
     $('btn-add-sidebar').innerHTML = icon('plus', 17);
-    $('btn-about-top').innerHTML = icon('info', 15);
     $('modal-close').innerHTML = icon('close', 15);
   }
 
@@ -861,7 +857,6 @@ class MeshViewApp {
       picker: new ScenePicker(),
       lastStats: null,
       axis: need<SVGSVGElement>('svg.axis-gizmo'),
-      crumb: need<HTMLElement>('.vp-crumb'),
       viewLabel: need<HTMLElement>('[data-view-label]'),
       statsChip: need<HTMLElement>('.vp-stats-chip'),
       markerHover: need<HTMLElement>('.vp-marker.hover'),
@@ -1015,7 +1010,7 @@ class MeshViewApp {
     const on = (id: string, handler: (e: MouseEvent) => void): void => {
       $(id).addEventListener('click', handler);
     };
-    for (const id of ['btn-open', 'btn-welcome-open', 'tree-empty', 'btn-add-project']) {
+    for (const id of ['btn-open', 'btn-welcome-open', 'btn-add-project']) {
       on(id, () => {
         void this.openFileDialog();
       });
@@ -1039,9 +1034,6 @@ class MeshViewApp {
       }
     });
     projectNameInput.addEventListener('blur', () => this.finishRenameProject(true));
-    on('btn-about-top', () => {
-      void this.showAbout();
-    });
     on('btn-fit', () => this.fitScene());
     on('btn-reset-view', () => this.resetView());
     on('btn-projection', () => this.toggleProjection());
@@ -1075,8 +1067,6 @@ class MeshViewApp {
     document.querySelectorAll<HTMLButtonElement>('.tool-mode').forEach((btn) => {
       btn.addEventListener('click', () => this.setStyle(btn.dataset.style as RenderStyle));
     });
-    $('sw-overlay').addEventListener('click', () => this.toggleDisplay('wireOverlay'));
-    $('sw-backlight').addEventListener('click', () => this.toggleDisplay('backlight'));
     $('pick-modes').addEventListener('click', (e) => {
       const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-pick]');
       if (btn?.dataset.pick) this.setPickMode(btn.dataset.pick as PickMode);
@@ -1091,27 +1081,11 @@ class MeshViewApp {
       const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('.swatch');
       if (!btn) return;
       if (btn.dataset.customColor === 'background') {
-        this.setBgPopoverOpen(false);
         this.openColorPicker('background');
       } else if (btn.dataset.color) this.setBackground(btn.dataset.color);
     };
     $('bg-swatches').addEventListener('click', bgClick);
-    $('bg-popover-swatches').addEventListener('click', bgClick);
-    $('btn-bg').addEventListener('click', () => {
-      const pop = $('bg-popover');
-      this.setBgPopoverOpen(pop.hidden);
-    });
-    $('btn-bg-custom').addEventListener('click', () => {
-      this.setBgPopoverOpen(false);
-      this.openColorPicker('background');
-    });
     this.bindColorPicker();
-    document.addEventListener('pointerdown', (e) => {
-      const wrap = document.querySelector('.bg-control-wrap');
-      if (!$('bg-popover').hidden && wrap && !wrap.contains(e.target as Node)) {
-        this.setBgPopoverOpen(false);
-      }
-    });
 
     const tree = $('file-tree');
     tree.addEventListener('click', (e) => {
@@ -1123,7 +1097,6 @@ class MeshViewApp {
       if (!id) return;
       const action = actionEl.dataset.action;
       if (action === 'select') this.selectModel(id);
-      else if (action === 'toggle-expand') this.toggleExpanded(id);
       else if (action === 'toggle-visible') this.toggleModelVisibility(id);
       else if (action === 'remove') this.removeModel(id);
     });
@@ -1239,16 +1212,10 @@ class MeshViewApp {
         `<button class="swatch" type="button" data-color="${c.hex}" title="${escapeAttr(c.name)} · ${c.hex}" aria-label="${escapeAttr(c.name)}" style="--swatch:${c.hex}"></button>`,
     ).join('');
     $('bg-swatches').innerHTML = bgMarkup + customSwatch('background', '视口背景');
-    $('bg-popover-swatches').innerHTML = bgMarkup;
     $('cp-card-grid').innerHTML = COLOR_CARDS.map(
       (color) =>
         `<button class="cp-card" type="button" data-color="${color}" title="${color.toUpperCase()}" aria-label="色卡 ${color.toUpperCase()}" style="--card-color:${color}"></button>`,
     ).join('');
-  }
-
-  private setBgPopoverOpen(open: boolean): void {
-    $('bg-popover').hidden = !open;
-    $('btn-bg').setAttribute('aria-expanded', String(open));
   }
 
   private bindColorPicker(): void {
@@ -1392,7 +1359,6 @@ class MeshViewApp {
       title = '自定义视口背景';
       context = `视口背景 · ${this.panes.length > 1 ? `视图 ${this.activePaneIndex + 1}` : '当前视口'}`;
     }
-    this.setBgPopoverOpen(false);
     this.colorPickerReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     this.colorPicker = { target, original: hex, hsv: rgbToHsv(rgbFromHex(hex).r, rgbFromHex(hex).g, rgbFromHex(hex).b) };
     $('color-picker-title').textContent = title;
@@ -1425,6 +1391,7 @@ class MeshViewApp {
     const d = this.display;
     return {
       hasModels: s.models.length > 0,
+      hasMesh: s.models.some(m => m.id === s.activeId && m.mesh.triangleIndices.length > 0),
       hasVisible: this.paneHasVisible(),
       activeId: s.activeId,
       pickAvailable: Boolean(s.locked ?? s.hover),
@@ -1563,7 +1530,7 @@ class MeshViewApp {
         return;
       }
       if (d.button === 2) {
-        // Right-click (without dragging) releases the lock. Right-drag remains pan.
+        if (this.audit.clear()) return;
         if (this.state.locked) this.unlockSelection();
       }
     };
@@ -1622,7 +1589,7 @@ class MeshViewApp {
       this.setActivePane(pane.index);
       this.setViewPreset(btn.dataset.preset as ViewPreset);
     });
-    // A click on any non-canvas part of an inactive pane (crumbs, chips, labels, presets)
+    // A click on any non-canvas part of an inactive pane (chips, labels, presets)
     // also selects that viewport. Canvas pointerdown handles left / middle / right there.
     wrap.addEventListener('pointerdown', (e) => {
       if (e.button === 0 && e.target !== canvas) this.setActivePane(pane.index);
@@ -1768,7 +1735,6 @@ class MeshViewApp {
     const pill = $('pick-state-pill');
     pill.classList.toggle('locked', locked);
     $('pick-state-text').textContent = locked ? '已锁定拾取' : info ? '实时读取' : '悬停读取';
-    $('pick-mode-meta').textContent = PICK_LABELS[this.state.pickMode];
     const digits = this.state.digits;
     $('btn-set-digits').textContent = `${digits} 位小数`;
     if (!info) {
@@ -1783,17 +1749,8 @@ class MeshViewApp {
     const kindEl = $('pick-kind');
     kindEl.textContent = `${kindLabel(info)} ${indexLabel(info)}`;
     kindEl.classList.toggle('warm', info.kind === 'line' || info.kind === 'edge' || (info.kind === 'vertex' && info.standalonePoint));
-    $('pick-model').textContent = model?.name ?? '未知模型';
-    $('pick-lock-badge').textContent = locked ? '已锁定' : '实时';
-    $('pick-lock-badge').classList.toggle('locked', locked);
-    $('pick-point-label').textContent =
-      info.kind === 'face'
-        ? '面上拾取点 · 精确坐标'
-        : info.kind === 'vertex'
-          ? '顶点坐标'
-          : info.kind === 'edge'
-            ? '边上拾取点 · 精确坐标'
-            : '线上拾取点 · 精确坐标';
+    $('pick-model').textContent = $('pick-model').title = model?.name ?? '未知模型';
+    $('pick-point-label').textContent = info.kind === 'vertex' ? '顶点坐标' : '拾取坐标';
     $('pick-x').textContent = this.coordinateLabel(info.point[0]);
     $('pick-y').textContent = this.coordinateLabel(info.point[1]);
     $('pick-z').textContent = this.coordinateLabel(info.point[2]);
@@ -1810,41 +1767,23 @@ class MeshViewApp {
     const tinyNote = $('tiny-coord-note');
     tinyNote.hidden = tinyParts.length === 0;
     tinyNote.textContent = tinyParts.length
-      ? `固定小数位下显示为 0 · 科学计数法：${tinyParts.join('，')}`
+      ? `低于显示精度　${tinyParts.join('，')}`
       : '';
     $('btn-unlock').hidden = !locked;
 
-    const sub = $('pick-sub');
+    const key = pickIdentity(info) + ':' + digits;
+    if (key !== this.lastDetailsKey) {
+      $('pick-sub').innerHTML = pickProperties(info, digits);
+    }
     if (info.kind === 'face') {
-      const bary = info.barycentric.map((v) => v.toFixed(4)).join(', ');
-      sub.innerHTML =
-        `<div class="sub-row"><span>质心</span><code>${escapeHtml(this.formatTriple(info.faceCentroid, digits))}</code></div>` +
-        `<div class="sub-row"><span>法向</span><code>${escapeHtml(this.formatNormalTriple(info.faceNormal))}</code></div>` +
-        `<div class="sub-row"><span>面积</span><code>${escapeHtml(formatSignedCompact(info.area, 6))}</code></div>` +
-        `<div class="sub-row"><span>拓扑</span><code>${info.polygonSize} 边多边形 · 三角片 #${info.triangleIndex + 1} · 重心 (${bary})</code></div>`;
-    } else if (info.kind === 'vertex') {
-      sub.innerHTML =
-        `<div class="sub-row"><span>类型</span><code>${info.standalonePoint ? '独立点元（p）' : '网格顶点（v）'}</code></div>` +
-        `<div class="sub-row"><span>索引</span><code>顶点 v${info.vertexIndex + 1}（0 基内部索引 ${info.vertexIndex}）</code></div>`;
-    } else if (info.kind === 'line') {
-      sub.innerHTML =
-        `<div class="sub-row"><span>端点</span><code>v${info.endpoints[0] + 1} ↔ v${info.endpoints[1] + 1}（1 基索引）</code></div>` +
-        `<div class="sub-row"><span>长度</span><code>${escapeHtml(formatSignedCompact(info.length, 6))}</code></div>` +
-        `<div class="sub-row"><span>分段</span><code>模型线段 #${info.segmentIndex + 1}</code></div>`;
-    } else {
-      const adjacent = info.adjacentFaces.length;
-      sub.innerHTML =
-        `<div class="sub-row"><span>端点</span><code>v${info.endpoints[0] + 1} ↔ v${info.endpoints[1] + 1}（1 基索引）</code></div>` +
-        `<div class="sub-row"><span>长度</span><code>${escapeHtml(formatSignedCompact(info.length, 6))}</code></div>` +
-        `<div class="sub-row"><span>类型</span><code>${info.boundary ? '面片边界' : '面内三角剖分对角线'} · ${adjacent} 个邻接面片</code></div>` +
-        `<div class="sub-row"><span>邻接</span><code>${info.adjacentFaces.map((f) => `面 #${f.faceIndex + 1}（${f.polygonSize} 边）`).join(' · ') || '—'}</code></div>`;
+      $('pick-barycentric').textContent = info.barycentric.map(v => v.toFixed(4)).join('  ');
     }
 
     const details = $<HTMLDetailsElement>('pick-vertex-details');
     if (info.kind === 'face') {
       details.hidden = false;
-      $('pick-vertices-summary').textContent = `查看该面的 ${info.polygonSize} 个顶点坐标`;
-      const key = polygonKey(info);
+      $('pick-vertices-summary').textContent = `顶点坐标（${info.polygonSize}）`;
+
       if (key !== this.lastDetailsKey) {
         this.lastDetailsKey = key;
         const mesh = model?.mesh;
@@ -1860,8 +1799,8 @@ class MeshViewApp {
       }
     } else if (info.kind === 'edge') {
       details.hidden = false;
-      $('pick-vertices-summary').textContent = `查看邻接面片信息（${info.adjacentFaces.length}）`;
-      const key = pickIdentity(info);
+      $('pick-vertices-summary').textContent = `邻接面片（${info.adjacentFaces.length}）`;
+
       if (key !== this.lastDetailsKey) {
         this.lastDetailsKey = key;
         $('pick-vertices').innerHTML =
@@ -1878,7 +1817,7 @@ class MeshViewApp {
     } else {
       details.hidden = true;
       details.open = false;
-      this.lastDetailsKey = '';
+      this.lastDetailsKey = key;
     }
   }
 
@@ -1897,9 +1836,9 @@ class MeshViewApp {
       el.textContent =
         `${shortKind(info)}  X ${this.coordinateLabel(info.point[0])}  Y ${this.coordinateLabel(info.point[1])}  Z ${this.coordinateLabel(info.point[2])}`;
     } else if (this.paneHasVisible() && this.state.pointerInside) {
-      el.textContent = this.bvhPending ? '拾取索引构建中… 稍候移动光标即可读取坐标' : '未命中 — 将光标移到网格面、顶点、线段或点上';
+      el.textContent = this.bvhPending ? '拾取索引构建中… 稍候移动光标即可读取坐标' : '未命中';
     } else {
-      el.textContent = '未拾取 — 将光标移入视口';
+      el.textContent = '就绪';
     }
   }
 
@@ -1951,17 +1890,12 @@ class MeshViewApp {
 
   private syncBackgroundControls(): void {
     const bg = this.display.backgroundColor;
-    $('bg-dot').style.background = bg;
-    $('bg-custom-chip').style.background = bg;
-    $('bg-current-hex').textContent = bg.toUpperCase();
     for (const pane of this.panes) {
       pane.root.classList.toggle('light-bg', relativeLuminance(pane.display.backgroundColor) > 0.55);
     }
-    for (const containerId of ['bg-swatches', 'bg-popover-swatches']) {
-      document.querySelectorAll<HTMLButtonElement>(`#${containerId} .swatch`).forEach((b) => {
-        b.classList.toggle('active', normalizeHex(b.dataset.color) === bg);
-      });
-    }
+    document.querySelectorAll<HTMLButtonElement>('#bg-swatches .swatch').forEach((b) => {
+      b.classList.toggle('active', normalizeHex(b.dataset.color) === bg);
+    });
     document
       .querySelector<HTMLButtonElement>('#bg-swatches [data-custom-color="background"]')
       ?.classList.toggle('active', !BG_COLORS.some((c) => c.hex === normalizeHex(bg)));
@@ -1974,12 +1908,9 @@ class MeshViewApp {
       b.classList.toggle('active', active);
       b.setAttribute('aria-pressed', String(active));
     });
-    $('display-summary').textContent = STYLE_LABELS[d.style] + (d.wireOverlay && d.style !== 'wireframe' ? ' + 线框' : '');
     $('btn-overlay').classList.toggle('active', d.wireOverlay);
     $('btn-grid').classList.toggle('active', d.showGrid);
     $('btn-backlight').classList.toggle('active', d.backlight);
-    $('sw-overlay').setAttribute('aria-checked', String(d.wireOverlay));
-    $('sw-backlight').setAttribute('aria-checked', String(d.backlight));
     $<HTMLButtonElement>('btn-fit').disabled = !this.paneHasVisible();
     $<HTMLButtonElement>('btn-reset-view').disabled = !this.paneHasVisible();
     this.syncProjectionControls();
@@ -1996,7 +1927,6 @@ class MeshViewApp {
   }
 
   private syncPickControls(): void {
-    $('pick-mode-meta').textContent = PICK_LABELS[this.state.pickMode];
     document.querySelectorAll<HTMLButtonElement>('#pick-modes button').forEach((b) => {
       const active = b.dataset.pick === this.state.pickMode;
       b.classList.toggle('active', active);
@@ -2039,7 +1969,7 @@ class MeshViewApp {
     $('btn-open-icon').innerHTML = icon(busy ? 'spinner' : 'open', 16);
     const spin = $('btn-open-icon').firstElementChild as SVGElement | null;
     if (busy && spin) spin.style.animation = 'spin .9s linear infinite';
-    for (const id of ['btn-welcome-open', 'btn-add-sidebar', 'btn-add-project', 'tree-empty']) {
+    for (const id of ['btn-welcome-open', 'btn-add-sidebar', 'btn-add-project']) {
       const el = document.getElementById(id) as HTMLButtonElement | null;
       if (el) el.disabled = busy;
     }
@@ -2069,9 +1999,6 @@ class MeshViewApp {
     const project = this.state.projectName;
     $('title-doc').textContent = active ? `${project} / ${active.name}` : project;
     document.title = active ? `${active.name} — ${project} — MeshView Studio` : `${project} — MeshView Studio`;
-    for (const pane of this.panes) {
-      pane.crumb.textContent = active ? `${project} / ${active.name}` : project;
-    }
   }
 
   private updateSceneStatus(): void {
@@ -2125,6 +2052,7 @@ class MeshViewApp {
   // ───────────────────────────── Tree / recent lists ─────────────────────────────
 
   private renderTree(): void {
+    this.audit.select(this.state.models.find(m => m.id === this.state.activeId));
     const tree = $('file-tree');
     if (this.state.models.length === 0) {
       tree.innerHTML = '';
@@ -2133,77 +2061,30 @@ class MeshViewApp {
     }
     tree.innerHTML = this.state.models
       .map((model) => {
-        const expanded = this.expanded.has(model.id);
         const active = model.id === this.state.activeId;
         const st = model.mesh.stats;
-        const sub = meshSummary(st);
+        const sub = [st.triangles && (st.polygonsOver3 ? '多边形网格' : '三角网格'),
+          st.lineSegments && '线段', st.points && '点云'].filter(Boolean).join(' / ');
         const glyph = st.triangles > 0 ? 'cube' : st.lineSegments > 0 ? 'wire' : 'spark';
         const visible = this.isModelVisible(model, this.view);
         return (
-          `<div class="tree-model${active ? ' active' : ''}${expanded ? ' expanded' : ''}${visible ? '' : ' hidden'}" data-model-id="${escapeAttr(model.id)}" title="${escapeAttr(model.name)}">` +
+          `<div class="tree-model${active ? ' active' : ''}${visible ? '' : ' hidden'}" data-model-id="${escapeAttr(model.id)}" title="${escapeAttr(model.name)}">` +
           `<div class="tree-row model-row" data-action="select" title="${escapeAttr(model.name)}">` +
-          `<button class="tree-chevron" type="button" data-action="toggle-expand" aria-label="${expanded ? '折叠' : '展开'}模型详情" aria-expanded="${expanded}">${icon('chevronRight', 13)}</button>` +
           `<span class="model-glyph">${icon(glyph, 15)}</span>` +
-          `<span class="model-label"><span class="model-title">${escapeHtml(model.name)}</span><span class="model-sub">网格模型 · ${sub}</span></span>` +
+          `<span class="model-label"><span class="model-title">${escapeHtml(model.name)}</span><span class="model-sub">${sub}</span></span>` +
           `<button class="mini-icon eye" type="button" data-action="toggle-visible" aria-label="${visible ? '在当前视口隐藏模型' : '在当前视口显示模型'}" title="${visible ? '在当前视口隐藏模型' : '在当前视口显示模型'}">${icon(visible ? 'eye' : 'eyeOff', 15)}</button>` +
           `<button class="mini-icon remove" type="button" data-action="remove" aria-label="移除模型" title="移除模型">${icon('close', 14)}</button>` +
-          `</div>${expanded ? this.renderTreeChildren(model) : ''}</div>`
+          `</div></div>`
         );
       })
       .join('');
-  }
-
-  private renderTreeChildren(model: SceneModel): string {
-    const mesh = model.mesh;
-    const st = mesh.stats;
-    const rows: string[] = [];
-    if (st.faces > 0) {
-      rows.push(
-        `<div class="tree-sub-row">${icon('flat', 13)}<span>多边形 · ${formatCountCompact(st.faces)} 面</span><span class="tree-sub-count">${formatCountCompact(st.triangles)} 三角</span></div>`,
-      );
-    }
-    if (st.lineSegments > 0) {
-      rows.push(
-        `<div class="tree-sub-row">${icon('wire', 13)}<span>独立线段</span><span class="tree-sub-count">${formatCountCompact(st.lineSegments)} 段</span></div>`,
-      );
-    }
-    if (st.points > 0) {
-      rows.push(
-        `<div class="tree-sub-row">${icon('spark', 13)}<span>${st.inferredPoints ? '顶点云（自动）' : '独立点元'}</span><span class="tree-sub-count">${formatCountCompact(st.points)} 点</span></div>`,
-      );
-    }
-    const namedObjects = st.objects.filter((o) => o.faces + o.lines + o.points > 0);
-    if (namedObjects.length > 0 && (namedObjects.length > 1 || namedObjects[0].name !== '默认对象')) {
-      const objectRows = namedObjects.slice(0, 5).map((o) => {
-        const parts: string[] = [];
-        if (o.faces > 0) parts.push(`${formatCount(o.faces)} 面`);
-        if (o.lines > 0) parts.push(`${formatCount(o.lines)} 线`);
-        if (o.points > 0) parts.push(`${formatCount(o.points)} 点`);
-        return `<div class="tree-object-row" title="${escapeAttr(o.name)}"><i class="tree-object-dot"></i><span class="tree-object-name">${escapeHtml(o.name)}</span><span class="tree-object-count">${parts.join(' · ')}</span></div>`;
-      });
-      if (namedObjects.length > 5) objectRows.push(`<div class="tree-object-row"><i class="tree-object-dot"></i><span class="tree-object-name">其余 ${namedObjects.length - 5} 个对象…</span></div>`);
-      rows.push(`<div class="tree-objects">${objectRows.join('')}</div>`);
-    }
-    if (st.materials.length > 0) {
-      const names = st.materials.slice(0, 3).join(' / ') + (st.materials.length > 3 ? ` 等 ${st.materials.length} 个` : '');
-      rows.push(`<div class="tree-sub-row">${icon('palette', 13)}<span title="${escapeAttr(st.materials.join(' / '))}">材质 · ${escapeHtml(names)}</span></div>`);
-    }
-    if (st.warnings > 0 || st.inferredPoints) {
-      const warn = st.warnings > 0 ? `容错跳过 ${st.warnings} 条无效记录` : '未发现面/线，按点云显示';
-      rows.push(`<div class="tree-sub-row">${icon(st.warnings > 0 ? 'alert' : 'info', 13)}<span>${warn}</span></div>`);
-    }
-    return `<div class="tree-kids">${rows.join('')}</div>`;
   }
 
   private renderRecent(): void {
     const list = $('recent-list');
     const clear = $('btn-clear-recent');
     clear.hidden = this.state.recent.length === 0;
-    if (!this.bridge) {
-      list.innerHTML = '<div class="recent-empty">暂无最近文件</div>';
-      return;
-    }
-    if (this.state.recent.length === 0) {
+    if (!this.bridge || this.state.recent.length === 0) {
       list.innerHTML = '<div class="recent-empty">暂无最近文件</div>';
       return;
     }
@@ -2230,14 +2111,6 @@ class MeshViewApp {
     this.saveRecent();
     this.renderRecent();
   }
-
-  private toggleExpanded(id: string): void {
-    if (this.expanded.has(id)) this.expanded.delete(id);
-    else this.expanded.add(id);
-    this.renderTree();
-  }
-
-  // ───────────────────────────── Actions & state mutations ─────────────────────────────
 
   private setStyle(style: RenderStyle): void {
     if (!STYLE_LABELS[style]) return;
@@ -2320,7 +2193,10 @@ class MeshViewApp {
   private setActiveModel(id: string): void {
     if (this.state.activeId === id) return;
     this.state.activeId = id;
-    this.renderTree();
+    this.audit.select(this.state.models.find(m => m.id === id));
+    for (const node of $('file-tree').querySelectorAll<HTMLElement>('.tree-model')) {
+      node.classList.toggle('active', node.dataset.modelId === id);
+    }
     this.renderModelInfo();
     this.updateSceneHeader();
     this.updateMarkers();
@@ -2353,7 +2229,16 @@ class MeshViewApp {
     const idx = this.state.models.findIndex((m) => m.id === id);
     if (idx < 0) return;
     const [removed] = this.state.models.splice(idx, 1);
-    this.expanded.delete(id);
+    this.disposeModel(id);
+    if (this.state.activeId === id) {
+      const next = this.state.models.find((m) => this.isModelVisible(m, this.view)) ?? this.state.models[0];
+      this.state.activeId = next?.id ?? null;
+    }
+    this.afterSceneRemoval();
+    this.showToast(`已移除模型 · ${removed.name}`, 'info');
+  }
+
+  private disposeModel(id: string): void {
     for (const pane of this.panes) {
       pane.picker.removeModel(id);
       pane.renderer.disposeModel(id);
@@ -2376,13 +2261,6 @@ class MeshViewApp {
     this.edgeData.delete(id);
     if (this.state.locked?.modelId === id) this.state.locked = null;
     if (this.state.hover?.modelId === id) this.state.hover = null;
-    if (this.state.activeId === id) {
-      const next = this.state.models.find((m) => this.isModelVisible(m, this.view)) ?? this.state.models[0] ?? null;
-      this.state.activeId = next?.id ?? null;
-      if (next) this.expanded.add(next.id);
-    }
-    this.afterSceneRemoval();
-    this.showToast(`已移除模型 · ${removed.name}`, 'info');
   }
 
   private closeActive(): void {
@@ -2391,7 +2269,10 @@ class MeshViewApp {
 
   private clearScene(): void {
     if (this.state.models.length === 0) return;
-    for (const m of [...this.state.models]) this.removeModel(m.id);
+    for (const model of this.state.models) this.disposeModel(model.id);
+    this.state.models.length = 0;
+    this.state.activeId = null;
+    this.afterSceneRemoval();
     this.showToast('已移除全部模型', 'info');
   }
 
@@ -2543,6 +2424,7 @@ class MeshViewApp {
       backgroundColor: d.backgroundColor,
       pointSize: d.pointSize,
       selection,
+      marks: this.audit.layers,
     };
   }
 
@@ -2559,11 +2441,11 @@ class MeshViewApp {
     try {
       for (const pane of this.panes) {
         const models = this.paneModels(pane);
-        const hasVisible = this.paneHasVisible(pane);
+        const showStats = this.panes.length > 1 && this.paneHasVisible(pane);
         const stats = pane.renderer.render(models, pane.camera, this.renderSettings(pane));
         pane.lastStats = stats;
-        pane.statsChip.hidden = !hasVisible;
-        if (hasVisible) {
+        pane.statsChip.hidden = !showStats;
+        if (showStats) {
           pane.statsChip.textContent = `${formatCount(stats.triangles)} 三角面 · ${stats.drawCalls} 次绘制 · ${stats.renderMs.toFixed(1)} ms`;
         }
         renderAxisGizmo(pane.axis, pane.camera);
@@ -2803,7 +2685,6 @@ class MeshViewApp {
           this.state.models.push(model);
           this.state.activeId = id;
           this.state.hover = null;
-          this.expanded.add(id);
           for (const pane of this.panes) pane.picker.registerModel(model);
           if (mesh.stats.triangles > 0) {
             this.startBvhBuild(model);
@@ -3034,6 +2915,7 @@ class MeshViewApp {
     }
     if (ctrl || e.altKey) return;
     if (e.key === 'Escape') {
+      if (this.audit.clear()) return;
       if (this.state.locked) {
         e.preventDefault();
         this.unlockSelection();
@@ -3064,6 +2946,15 @@ class MeshViewApp {
   }
 
   private async runAction(action: string): Promise<void> {
+    if (action === 'audit:open') {
+      if (!this.state.leftOpen) this.setLeftOpen(true);
+      if (!this.state.workspaceTreeOpen) this.toggleWorkspaceTree();
+      if (!this.state.projectTreeOpen) this.toggleProjectTree();
+      this.audit.open();
+      return;
+    }
+    if (action === 'audit:boundary') return this.audit.check('boundary');
+    if (action === 'audit:overlap') return this.audit.check('overlap');
     if (action === 'newProject') return this.newProjectWindow();
     if (action === 'openObjNewProject') return this.openNewProjectWithObjDialog();
     if (action === 'renameProject') return this.beginRenameProject();
@@ -3314,27 +3205,16 @@ class MeshViewApp {
         /* ignore */
       }
     }
-    return { version: '0.1.0', electron: '—', chrome: '—', node: '—', platform: 'web' };
+    return { version, electron: '—', chrome: '—', node: '—', platform: 'web' };
   }
 
   private async showAbout(): Promise<void> {
     const meta = await this.appMeta();
     const info = this.renderer?.getRendererInfo();
     this.openModal(
-      `<div class="modal-eyebrow">ABOUT MESHVIEW STUDIO</div>` +
-        `<div class="modal-brand">` +
-        `<span class="model-glyph" style="width:42px;height:42px;border-radius:10px;color:#8cddd6">${icon('cube', 25)}</span>` +
-        `<div><div class="modal-brand-name">MESHVIEW <em>STUDIO</em></div><div class="modal-brand-version">版本 ${escapeHtml(meta.version)} · ${this.bridge ? 'Windows 桌面版' : '浏览器预览'} · Electron ${escapeHtml(meta.electron)}</div></div>` +
-        `</div>` +
-        `<h2 id="modal-title">高精度三维网格查看工作台</h2>` +
-        `<p class="modal-lead">面向三角网格与点线几何的本地查看、检查与诊断工具。界面与操作参考 MeshLab，并以现代 GPU 渲染架构重新实现高精度坐标与超大模型的流畅浏览。</p>` +
-        `<div class="modal-grid">` +
-        `<div class="modal-tile"><b>网格模型完整几何</b><span>多边形（含凹 n 边形）、三角网格、线段、点元、对象 / 组、材质与顶点色；支持负索引与反斜杠续行。</span></div>` +
-        `<div class="modal-tile"><b>三种显示样式</b><span>面法向渲染、三角线框、平均顶点法向光滑。支持叠加线框与法向相反面片的双面补光。</span></div>` +
-        `<div class="modal-tile"><b>精确拾取</b><span>悬停读取、单击锁定；显示 10 位小数坐标、面质心、法向、面积、重心坐标与所有顶点坐标。</span></div>` +
-        `<div class="modal-tile"><b>超大规模与极端尺度</b><span>Float64 原始坐标、局部原点 + double-single GPU 顶点、场景归一化与自适应裁剪面。</span></div>` +
-        `</div>` +
-        `<div class="modal-note">WebGL 2 渲染器：${escapeHtml(info?.renderer ?? '不可用')}<br>编辑、处理菜单已预留命令与界面入口，当前版本仅提供只读查看能力。</div>`,
+      `<h2 id="modal-title">MeshView Studio ${escapeHtml(meta.version)}</h2>` +
+      `<p class="modal-lead">OBJ 模型查看、精确拾取与网格质量审核。原始文件以只读方式打开。</p>` +
+      `<div class="modal-note">${this.bridge ? 'Windows 桌面版' : '浏览器预览'} · WebGL 2 · C++ / WebAssembly<br>${escapeHtml(info?.renderer ?? '不可用')}</div>`,
     );
   }
 
@@ -3389,8 +3269,7 @@ class MeshViewApp {
       ['桌面运行时', this.bridge ? `Electron ${(navigator.userAgent.match(/Electron\/([\d.]+)/) ?? [])[1] ?? '—'}` : '浏览器预览'],
     ];
     this.openModal(
-      `<div class="modal-eyebrow">RENDER DIAGNOSTICS</div><h2 id="modal-title">渲染与性能信息</h2>` +
-        `<p class="modal-lead">这些信息对诊断 GPU 驱动、百万面片帧成本与拾取索引状态很有帮助。</p>` +
+      `<h2 id="modal-title">渲染与性能信息</h2>` +
         `<dl class="modal-kv">${kv.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join('')}</dl>` +
         `<div class="modal-note">持续性能建议使用桌面版；浏览器预览会受页面合成器与省电策略影响。视口采用事件驱动渲染，静止时不占用 GPU 帧率。</div>`,
     );
@@ -3398,15 +3277,10 @@ class MeshViewApp {
 
   private showPrecisionInfo(): void {
     this.openModal(
-      `<div class="modal-eyebrow">PRECISION ARCHITECTURE</div><h2 id="modal-title">数据精度架构说明</h2>` +
-        `<p class="modal-lead">为什么 MeshView 能同时处理超大坐标、极小坐标与几乎重叠的薄片？下面是坐标从文件到屏幕的完整路径。</p>` +
-        `<div class="modal-grid">` +
-        `<div class="modal-tile"><b>① Float64 原始存储</b><span>模型的所有顶点坐标在解析线程中以 IEEE-754 double 保存，不在导入阶段降为 float32；拾取与坐标显示始终读取原始 double。</span></div>` +
-        `<div class="modal-tile"><b>② 局部原点 + double-single</b><span>每个模型以包围盒中心为锚点，GPU 顶点保存 (高 float32, 低 float32) 两部分，等效约 48 位相对精度；相机平移也以同样方式拆分。</span></div>` +
-        `<div class="modal-tile"><b>③ 场景归一化</b><span>按可见场景半径归一化所有坐标后再计算视图矩阵，因此 1e+30 与 1e−30 尺度的模型都不会使 float32 溢出或下溢。</span></div>` +
-        `<div class="modal-tile"><b>④ 聚焦式裁剪面</b><span>近 / 远裁剪面随相机距离收紧，缩放倍率越高，深度缓冲在焦点附近的有效精度越高；配合双精度 CPU 射线求交，拾取坐标不受深度量化影响。</span></div>` +
-        `</div>` +
-        `<div class="modal-note"><b>关于 1e−8 薄片：</b>当两个薄片的间距远小于像素覆盖时，它们在任意光栅显示器上本就会落到同一像素；随着向光标位置缩放，视图深度范围与薄片间距等比例收紧，两者的遮挡关系会保持正确而不会发生 Z-fighting。建议使用 <kbd>Shift</kbd> + 滚轮快速缩放到目标区域，并用“顶点 / 面”拾取核对两个面片的精确坐标。默认 10 位小数显示足以分辨 1e−8 的间隙；可在“工具”菜单切换至 12 位，或复制完整精度坐标。</div>`,
+      `<h2 id="modal-title">坐标与显示精度</h2>` +
+        `<p>顶点和拾取计算使用双精度坐标。视口以模型中心为局部原点，将坐标拆成高、低两部分传入显卡。</p>` +
+        `<p>检查器默认保留 10 位小数。点击小数位数可在 4 至 12 位之间切换。低于当前显示精度的值会另列科学计数法。</p>` +
+        `<p>检查间距很小的薄片时，将指针移到目标处，滚动滚轮放大，再单击锁定拾取点核对坐标。</p>`,
     );
   }
 
@@ -3414,6 +3288,7 @@ class MeshViewApp {
 
   private showToast(message: string, kind: 'info' | 'success' | 'warn' | 'error' = 'info', action?: { label: string; onClick: () => void }, duration = 3600): void {
     const stack = $('toast-stack');
+    if (kind === 'info' && !action) stack.querySelector('.toast.info:not(:has(.toast-action))')?.remove();
     while (stack.children.length >= 4) stack.firstElementChild?.remove();
     const el = document.createElement('div');
     el.className = `toast ${kind}`;

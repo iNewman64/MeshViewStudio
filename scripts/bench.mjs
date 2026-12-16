@@ -170,7 +170,21 @@ try {
   await page.locator('.tool-mode[data-style="smooth"]').click();
   await page.waitForTimeout(120);
 
+  await page.click('[data-menu="mesh"] .menu-trigger');
+  await page.click('[data-action="audit:open"]');
+  const auditStart = performance.now();
+  await page.click('#audit-run');
+  await page.waitForFunction(() => document.querySelector('#audit-rows input') ||
+    document.querySelector('#audit-run').textContent === '审核', null, { timeout: 180_000 });
+  const auditWallMs = round(performance.now() - auditStart, 1);
+  const findings = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('#audit-rows label')]
+    .map(row => [row.querySelector('input').value, Number(row.querySelector('b').textContent.replaceAll(',', ''))])));
+  if (findings.holes !== 1 || findings.crossings !== 0 || findings.overlap !== 0) {
+    throw new Error('Grid audit failed ' + JSON.stringify(findings) + ' ' + await page.innerText('#audit-status'));
+  }
+  console.log('Audit', auditWallMs, 'ms', findings);
   const result = {
+    auditWallMs, findings,
     generatedAt: new Date().toISOString(),
     file: path.relative(ROOT, bigFile).replaceAll('\\', '/'),
     fileBytes: fs.statSync(bigFile).size,

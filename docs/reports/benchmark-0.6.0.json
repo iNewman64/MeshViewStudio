@@ -1,0 +1,68 @@
+{
+  "auditWallMs": 2842.5,
+  "findings": {
+    "boundary": 2832,
+    "holes": 1,
+    "overlap": 0,
+    "repeated": 0,
+    "duplicates": 0,
+    "normals": 0,
+    "crossings": 0,
+    "badEdges": 0,
+    "badVertices": 0,
+    "collapsed": 0
+  },
+  "generatedAt": "2026-12-16T12:02:55.369Z",
+  "file": ".benchmark-cache/million-grid.obj",
+  "fileBytes": 29929036,
+  "vertexCount": 502681,
+  "triangleCount": 1002528,
+  "gpu": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3090 (0x00002204) Direct3D11 vs_5_0 ps_5_0, D3D11) · WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/120.0.6099.224 Safari/537.36",
+  "viewport": "864 × 793 CSS px",
+  "loadWallMs": 819.3,
+  "endToEndLoadMs": 746.6,
+  "parseMs": 651.1,
+  "bvhWallMs": 456.6,
+  "edgeTopologyWallMs": 1056.8,
+  "smooth": {
+    "cpuSubmitMs": 0,
+    "drawCalls": 2,
+    "triangles": 1002528,
+    "orbit": {
+      "frames": 108,
+      "avgMs": 16.67,
+      "p95Ms": 16.8,
+      "maxMs": 16.8,
+      "fps": 60
+    },
+    "pan": {
+      "frames": 68,
+      "avgMs": 16.67,
+      "p95Ms": 16.8,
+      "maxMs": 16.8,
+      "fps": 60
+    },
+    "zoom": {
+      "frames": 101,
+      "avgMs": 16.67,
+      "p95Ms": 16.8,
+      "maxMs": 16.8,
+      "fps": 60
+    }
+  },
+  "wireframe": {
+    "cpuSubmitMsWarm": 0.1,
+    "drawCalls": 3,
+    "lines": 3007584,
+    "orbit": {
+      "frames": 91,
+      "avgMs": 16.67,
+      "p95Ms": 16.7,
+      "maxMs": 16.8,
+      "fps": 60
+    },
+    "firstSwitchRenderMs": 22.9
+  },
+  "errors": []
+}

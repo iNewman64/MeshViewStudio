@@ -1,4 +1,4 @@
-// Cold-start profiler for the desktop build (run after `npm run pack:dir` / pack:fast).
+// Cold-start profiler for the desktop build (run after `npm run pack:dir` / release).
 //
 // Measures wall time from spawning the executable until the app:// page target exists
 // (the window can already be visible), until window.__meshview is installed (app ready),
@@ -21,7 +21,7 @@ const arg = (name) => {
 const exe = path.resolve(arg('--exe') || path.join(ROOT, 'release', 'win-unpacked', 'MeshView Studio.exe'));
 const runs = Math.max(1, Number(arg('--runs') || 2));
 if (!fs.existsSync(exe)) {
-  console.error(`Startup executable not found: ${exe}\nRun npm run pack:fast (or pack:dir) first.`);
+  console.error(`Startup executable not found: ${exe}\nRun npm run release (or pack:dir) first.`);
   process.exit(1);
 }
 ensureDir(TEST_RESULTS);

@@ -96,20 +96,16 @@ try {
   await page.waitForTimeout(150);
 
   // 06 · Light / paper background
-  await page.locator('#btn-bg').click();
-  await page.locator('#bg-popover-swatches .swatch[data-color="#e9e6df"]').click();
-  await page.locator('#btn-bg').click();
+  await page.locator('#bg-swatches .swatch[data-color="#e9e6df"]').click();
   await page.mouse.move(box.x + 14, box.y + 12);
   await page.waitForTimeout(260);
   await shot(page, '06-paper-background.png');
-  await page.locator('#btn-bg').click();
-  await page.locator('#bg-popover-swatches .swatch[data-color="#171d27"]').click();
-  await page.locator('#btn-bg').click();
+  await page.locator('#bg-swatches .swatch[data-color="#171d27"]').click();
 
   // 07 · Reserved edit/process menus
-  await page.locator('.menu-root[data-menu="edit"] .menu-trigger').click();
+  await page.locator('.menu-root[data-menu="mesh"] .menu-trigger').click();
   await page.waitForTimeout(180);
-  await shot(page, '07-edit-roadmap-menu.png');
+  await shot(page, '07-mesh-menu.png');
   await page.keyboard.press('Escape');
   await page.close();
 

@@ -1,5 +1,9 @@
 # 百万三角面性能基准
 
+[0.6.0 测量记录](reports/benchmark-0.6.0.json) 增加了完整网格审核与边界检查结果。
+
+## 0.5.0 基线
+
 测试脚本：[scripts/bench.mjs](../scripts/bench.mjs)  
 原始结果：[benchmark.json](reports/benchmark.json) · [运行日志](reports/benchmark.log)  
 测试日期：2026-12-16（Asia/Shanghai）

@@ -42,8 +42,10 @@ export function formatNormal(value: number): string {
   return formatMinus(s);
 }
 
+const countFormatter = new Intl.NumberFormat('en-US');
+
 export function formatCount(value: number): string {
-  return new Intl.NumberFormat('en-US').format(value);
+  return countFormatter.format(value);
 }
 
 /** Compact count for narrow tree rows: 1,002,528 → 100.3 万. */

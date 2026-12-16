@@ -2,6 +2,7 @@ import { icon } from './icons';
 
 export interface MenuState {
   hasModels: boolean;
+  hasMesh: boolean;
   hasVisible: boolean;
   activeId: string | null;
   pickAvailable: boolean;
@@ -22,19 +23,17 @@ export type MenuEntry =
   | {
       kind: 'item';
       label: string;
-      action?: string;
+      action: string;
       shortcut?: string;
-      reserved?: boolean;
       disabled?: boolean;
       checked?: boolean;
     }
   | { kind: 'section'; label: string }
-  | { kind: 'sep' }
-  | { kind: 'note'; text: string };
+  | { kind: 'sep' };
 
 function item(
   label: string,
-  action: string | undefined,
+  action: string,
   extra: Partial<Extract<MenuEntry, { kind: 'item' }>> = {},
 ): MenuEntry {
   return { kind: 'item', label, action, ...extra };
@@ -42,8 +41,6 @@ function item(
 
 const sep: MenuEntry = { kind: 'sep' };
 const section = (label: string): MenuEntry => ({ kind: 'section', label });
-const reserved = (label: string): MenuEntry => ({ kind: 'item', label, reserved: true, disabled: true });
-
 export function buildMenus(s: MenuState): Record<string, MenuEntry[]> {
   return {
     file: [
@@ -60,19 +57,9 @@ export function buildMenus(s: MenuState): Record<string, MenuEntry[]> {
       item('退出', 'quit', { shortcut: 'Alt+F4' }),
     ],
     edit: [
-      item('撤销', undefined, { reserved: true, disabled: true, shortcut: 'Ctrl+Z' }),
-      item('重做', undefined, { reserved: true, disabled: true, shortcut: 'Ctrl+Y' }),
-      sep,
       item('复制拾取坐标', 'copyCoords', { shortcut: 'Ctrl+C', disabled: !s.pickAvailable }),
       item('复制拾取详情', 'copyDetail', { disabled: !s.pickAvailable }),
       item('解除拾取锁定', 'unlock', { shortcut: 'Esc', disabled: !s.locked }),
-      sep,
-      section('网格编辑（预留）'),
-      reserved('顶点选择与移动'),
-      reserved('面选择与编辑'),
-      reserved('删除选中元素'),
-      reserved('局部 / 全局变换'),
-      reserved('合并或拆分对象'),
     ],
     view: [
       item('渲染样式', 'style:flat', { shortcut: '1', checked: s.style === 'flat' }),
@@ -101,27 +88,12 @@ export function buildMenus(s: MenuState): Record<string, MenuEntry[]> {
       item('显示右侧检查器', 'toggleRight', { checked: s.rightOpen }),
     ],
     mesh: [
-      item('聚焦当前模型', 'fitActive', { disabled: !s.activeId }),
-      item('聚焦全部可见模型', 'fit', { disabled: !s.hasVisible }),
+      section('质量审核和计算'),
+      item('显示网格边界边', 'audit:boundary', { disabled: !s.hasMesh }),
+      item('显示重叠面片', 'audit:overlap', { disabled: !s.hasMesh }),
+      item('网格质量总览…', 'audit:open'),
       sep,
-      section('网格编辑（预留）'),
-      reserved('删除顶点与面'),
-      reserved('选择连通域 / 边界'),
-      reserved('边折叠简化'),
-      reserved('顶点拖动与变换'),
-      reserved('网格布尔运算'),
-      reserved('提取边界轮廓'),
-    ],
-    process: [
-      section('滤波与重建（预留）'),
-      reserved('拉普拉斯平滑'),
-      reserved('二次误差简化（QEM）'),
-      reserved('Loop 细分曲面'),
-      reserved('孔洞填充'),
-      reserved('法向重算与一致化'),
-      reserved('坐标变换 / 配准'),
-      reserved('网格修复'),
-      reserved('采样与重网格化'),
+      item('聚焦当前模型', 'fitActive', { disabled: !s.activeId }),
     ],
     tools: [
       item('智能拾取', 'pick:auto', { checked: s.pickMode === 'auto' }),
@@ -135,16 +107,9 @@ export function buildMenus(s: MenuState): Record<string, MenuEntry[]> {
       item('8 位小数', 'digits:8', { checked: s.digits === 8 }),
       item('10 位小数', 'digits:10', { checked: s.digits === 10 }),
       item('12 位小数', 'digits:12', { checked: s.digits === 12 }),
-      sep,
-      item('复制拾取坐标', 'copyCoords', { shortcut: 'Ctrl+C', disabled: !s.pickAvailable }),
-      item('复制完整拾取详情', 'copyDetail', { disabled: !s.pickAvailable }),
-      item('解除拾取锁定', 'unlock', { shortcut: 'Esc', disabled: !s.locked }),
-      sep,
-      item('快捷键一览', 'showShortcuts'),
-      item('渲染与性能信息', 'showRenderInfo'),
-      item('数据精度架构说明', 'showPrecisionInfo'),
     ],
     help: [
+      item('渲染与性能信息', 'showRenderInfo'),
       item('快捷键一览', 'showShortcuts', { shortcut: 'F1' }),
       item('数据精度架构说明', 'showPrecisionInfo'),
       sep,
@@ -245,17 +210,14 @@ export class MenuController {
       .map((entry) => {
         if (entry.kind === 'sep') return '<div class="menu-sep" role="separator"></div>';
         if (entry.kind === 'section') return `<div class="menu-section">${escapeHtml(entry.label)}</div>`;
-        if (entry.kind === 'note') return `<div class="menu-note">${escapeHtml(entry.text)}</div>`;
-        const disabled = entry.disabled || entry.reserved ? 'disabled' : '';
+        const disabled = entry.disabled ? 'disabled' : '';
         const check = entry.checked ? icon('check', 13) : '';
-        const trailing = entry.reserved
-          ? '<span class="menu-soon">即将推出</span>'
-          : entry.shortcut
+        const trailing = entry.shortcut
             ? `<span class="menu-shortcut">${escapeHtml(entry.shortcut)}</span>`
             : '';
         return (
           `<button class="menu-item" type="button" role="menuitem" ${disabled} ` +
-          `data-action="${entry.action ? escapeHtml(entry.action) : ''}">` +
+          `data-action="${escapeHtml(entry.action)}">` +
           `<span class="menu-check">${check}</span>` +
           `<span class="menu-label">${escapeHtml(entry.label)}</span>${trailing}</button>`
         );

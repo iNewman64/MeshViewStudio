@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -75,11 +75,8 @@ export async function startPreview(port = 4182) {
 export function stopPreview(server) {
   if (!server?.child) return;
   try {
-    if (process.platform === 'win32') {
-      spawnSync('taskkill', ['/pid', String(server.child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-    } else {
-      server.child.kill('SIGTERM');
-    }
+    // This is the Vite Node child itself. No shell or process tree to kill.
+    server.child.kill();
   } catch {
     /* already stopped */
   }

@@ -7,7 +7,7 @@
     <meta name="theme-color" content="#0e131a" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*; worker-src 'self' blob:;"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*; worker-src 'self' blob:;"
     />
     <title>MeshView Studio</title>
   </head>
@@ -39,9 +39,6 @@
           </span>
         </div>
         <div class="tb-drag" aria-hidden="true"></div>
-        <div class="tb-right">
-          <button class="tb-icon" id="btn-about-top" type="button" title="关于 MeshView Studio" aria-label="关于 MeshView Studio"></button>
-        </div>
       </header>
 
       <nav class="menubar" id="menubar" aria-label="主菜单">
@@ -59,10 +56,6 @@
         </div>
         <div class="menu-root" data-menu="mesh">
           <button class="menu-trigger" type="button" aria-haspopup="menu">网格</button>
-          <div class="menu-pop" role="menu"></div>
-        </div>
-        <div class="menu-root" data-menu="process">
-          <button class="menu-trigger" type="button" aria-haspopup="menu">处理</button>
           <div class="menu-pop" role="menu"></div>
         </div>
         <div class="menu-root" data-menu="tools">
@@ -123,25 +116,6 @@
         </div>
         <div class="tool-spacer"></div>
         <div class="tool-group">
-          <div class="bg-control-wrap">
-            <button class="tool-btn bg-btn" id="btn-bg" type="button" title="更改视口背景颜色" aria-haspopup="true">
-              <span class="color-dot" id="bg-dot"></span>
-              <span class="tool-label">背景</span>
-              <span class="btn-ico small" data-icon="chevronDown"></span>
-            </button>
-            <div class="bg-popover" id="bg-popover" hidden>
-              <div class="popover-head">
-                <span>视口背景</span>
-                <span class="popover-hex" id="bg-current-hex">#171D27</span>
-              </div>
-              <div class="bg-swatch-grid" id="bg-popover-swatches"></div>
-              <button class="custom-bg-row" id="btn-bg-custom" type="button" title="打开 RGB 色卡设置视口背景颜色">
-                <span class="custom-bg-chip" id="bg-custom-chip"></span>
-                <span class="custom-bg-text"><b>自定义 RGB 颜色…</b><small>色卡 / RGB / HEX</small></span>
-                <span class="custom-bg-arrow" data-icon="chevronRight"></span>
-              </button>
-            </div>
-          </div>
           <button class="tool-btn icon-only" id="btn-screenshot" type="button" title="导出当前视图为 PNG (Ctrl+Shift+S)">
             <span class="btn-ico" data-icon="camera"></span>
           </button>
@@ -177,11 +151,7 @@
               </div>
               <div class="tree-project-models" id="project-models">
                 <div class="tree-children" id="file-tree"></div>
-                <button class="tree-empty" id="tree-empty" type="button">
-                  <span class="tree-empty-ico" data-icon="upload"></span>
-                  <span class="tree-empty-title">打开模型文件</span>
-                  <span class="tree-empty-sub">或将文件拖入窗口</span>
-                </button>
+                <div id="tree-empty">暂无模型</div>
               </div>
             </div>
 
@@ -205,7 +175,6 @@
 
           <div class="vp-top-left">
             <div class="vp-chip"><span class="live-dot"></span><span class="vp-view-label" data-view-label>透视</span></div>
-            <div class="vp-crumb" id="vp-crumb">场景 / 空白工作区</div>
           </div>
 
           <div class="vp-top-right">
@@ -237,14 +206,14 @@
 
           <div class="welcome" id="welcome">
             <div class="welcome-icon" data-icon="cube" aria-hidden="true"></div>
-            <h1>打开网格模型</h1>
-            <p>多边形、线框与点云</p>
+            <h1>未打开模型</h1>
+            <p>多边形、线段与点云</p>
             <div class="welcome-actions">
               <button class="btn btn-primary btn-large" id="btn-welcome-open" type="button">
                 <span data-icon="open"></span>打开模型
               </button>
             </div>
-            <span class="welcome-hint">或将模型文件拖入窗口</span>
+            <span class="welcome-hint">也可将模型文件拖入窗口</span>
           </div>
 
           </div>
@@ -281,20 +250,11 @@
           <div class="panel-scroll inspector-scroll">
             <section class="inspector-card">
               <div class="card-title">
-                <span>显示</span>
-                <span class="card-meta" id="display-summary">光滑</span>
+                <span>颜色</span>
               </div>
               <div class="field-row">
                 <label>模型颜色</label>
                 <div class="swatch-row" id="model-swatches" role="group" aria-label="模型颜色"></div>
-              </div>
-              <div class="field-row">
-                <label for="sw-overlay">叠加线框</label>
-                <button class="switch" id="sw-overlay" type="button" role="switch" aria-checked="false" aria-label="叠加线框"></button>
-              </div>
-              <div class="field-row">
-                <label for="sw-backlight">背面补光</label>
-                <button class="switch" id="sw-backlight" type="button" role="switch" aria-checked="true" aria-label="背面补光"></button>
               </div>
               <div class="field-row">
                 <label>视口背景</label>
@@ -305,7 +265,6 @@
             <section class="inspector-card pick-card">
               <div class="card-title">
                 <span>拾取信息</span>
-                <span class="card-meta" id="pick-mode-meta">智能拾取</span>
               </div>
               <div class="segmented small" id="pick-modes" role="group" aria-label="拾取模式">
                 <button type="button" data-pick="auto" title="曲面优先；否则拾取光标附近的线或点">智能</button>
@@ -314,13 +273,12 @@
                 <button type="button" data-pick="line" title="拾取独立线段与网格面片边界">线段 / 边</button>
               </div>
               <div class="pick-empty" id="pick-empty">
-                <div><b>拾取网格坐标</b><span>悬停读取，单击锁定，Esc 或右键单击解除。</span></div>
+                <div><b>将指针移到模型上</b><span>单击锁定坐标，右键或 Esc 解除。</span></div>
               </div>
               <div id="pick-detail" hidden>
                 <div class="pick-head">
                   <span class="pick-kind" id="pick-kind">面片</span>
                   <span class="pick-model" id="pick-model">—</span>
-                  <span class="pick-lock-badge" id="pick-lock-badge">实时</span>
                 </div>
                 <div class="coord-label">
                   <span id="pick-point-label">拾取位置</span>

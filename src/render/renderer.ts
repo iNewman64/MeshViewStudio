@@ -1,3 +1,4 @@
+import type { Mark } from '../audit/kernel';
 import type { MeshBuffers, RenderStyle, SceneModel } from '../types';
 import { hexToRgb, relativeLuminance, type RGB } from '../geometry/format';
 import { OrbitCamera } from './camera';
@@ -35,6 +36,7 @@ export interface RenderSettings {
   backgroundColor: string;
   pointSize: number;
   selection: SelectionOverlay | null;
+  marks: readonly Mark[];
 }
 
 export interface RenderStats {
@@ -120,6 +122,7 @@ export class MeshRenderer {
   private readonly selVao: WebGLVertexArrayObject;
   private readonly gridVbo: WebGLBuffer;
   private readonly gridVao: WebGLVertexArrayObject;
+  private readonly markBuffers = new Map<Uint32Array, { vao: WebGLVertexArrayObject; ibo: WebGLBuffer }>();
   private readonly gpuModels = new Map<string, GpuModel>();
   private readonly proj = new Float32Array(16);
 
@@ -456,11 +459,12 @@ export class MeshRenderer {
     const alive = new Set<string>();
     for (const model of models) {
       alive.add(model.id);
+      if (!model.visible) continue;
       let g = this.gpuModels.get(model.id);
       if (!g) {
         g = this.createGpuModel(model);
         this.gpuModels.set(model.id, g);
-      } else if (unitChanged && g.unit !== this.unit) {
+      } else if (g.unit !== this.unit) {
         this.uploadGeometry(g, model.mesh);
       }
     }
@@ -514,6 +518,55 @@ export class MeshRenderer {
     gl.uniformMatrix4fv(p.u.uProj, false, this.proj);
     gl.uniform3f(p.u.uTransHi, transHi[0], transHi[1], transHi[2]);
     gl.uniform3f(p.u.uTransLo, transLo[0], transLo[1], transLo[2]);
+  }
+
+  private drawFindings(marks: readonly Mark[], models: SceneModel[], camera: OrbitCamera,
+    rotation: Float32Array, rotationLo: Float32Array): number {
+    if (!marks.length && !this.markBuffers.size) return 0;
+    const gl = this.gl;
+    gl.bindVertexArray(null);
+    for (const [indices, buffer] of this.markBuffers) {
+      if (marks.some(m => m.indices === indices)) continue;
+      gl.deleteVertexArray(buffer.vao);
+      gl.deleteBuffer(buffer.ibo);
+      this.markBuffers.delete(indices);
+    }
+    let draws = 0;
+    gl.disable(gl.DEPTH_TEST);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    // Reuse the high/low position buffer. Draw small features over filled faces.
+    for (const kind of ['faces', 'edges', 'points'] as const) {
+      for (const mark of marks) {
+        if (mark.kind !== kind || !models.some(m => m.id === mark.modelId && m.visible)) continue;
+        const g = this.gpuModels.get(mark.modelId);
+        if (!g) continue;
+        let buffer = this.markBuffers.get(mark.indices);
+        if (!buffer) {
+          gl.bindVertexArray(null);
+          const ibo = this.createIndexBuffer(mark.indices);
+          if (!ibo) continue;
+          buffer = { ibo, vao: this.createVao(g.vbo, ibo) };
+          this.markBuffers.set(mark.indices, buffer);
+        }
+        const [hi, lo] = split3(camera.viewTranslation(g.anchor, this.unit));
+        const program = kind === 'points' ? this.point : this.wire;
+        this.useTransform(program, rotation, rotationLo, hi, lo);
+        if (kind === 'points') {
+          gl.uniform1f(program.u.uPointSize, 9 * this.dpr);
+          gl.uniform1f(program.u.uDepthBias, 0);
+        }
+        const { r, g: green, b } = hexToRgb(mark.color);
+        gl.uniform4f(program.u.uColor, r, green, b, kind === 'faces' ? 0.70 : 1);
+        gl.bindVertexArray(buffer.vao);
+        gl.drawElements(kind === 'faces' ? gl.TRIANGLES : kind === 'edges' ? gl.LINES : gl.POINTS,
+          mark.indices.length, gl.UNSIGNED_INT, 0);
+        draws++;
+      }
+    }
+    gl.disable(gl.BLEND);
+    gl.enable(gl.DEPTH_TEST);
+    return draws;
   }
 
   private rebuildSelection(signature: string, model: SceneModel, sel: SelectionOverlay): void {
@@ -831,6 +884,8 @@ export class MeshRenderer {
         stats.points += g.pointCount;
       }
     }
+
+    stats.drawCalls += this.drawFindings(settings.marks, models, camera, viewRot, viewRotLo);
 
     // Selection highlight (always on top, no depth fight at extreme zoom).
     const sel = settings.selection;
