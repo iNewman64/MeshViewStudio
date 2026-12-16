@@ -1,8 +1,8 @@
 {
-  "generatedAt": "2026-12-15T09:46:34.798Z",
-  "passed": 85,
+  "generatedAt": "2026-12-16T01:22:27.990Z",
+  "passed": 90,
   "failed": 0,
-  "total": 85,
+  "total": 90,
   "pageErrors": [],
   "consoleErrors": [],
   "results": [
@@ -483,6 +483,36 @@
     {
       "section": "视图分割：水平 / 垂直与独立相机",
       "name": "取消分割回到单视口并回到主相机",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "鼠标中键双击适应视图",
+      "name": "中键双击前先改变视角",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "鼠标中键双击适应视图",
+      "name": "单次中键单击不触发适应视图、不改锁定",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "鼠标中键双击适应视图",
+      "name": "鼠标中键双击恢复全部可见模型的适应视图并保留当前朝向",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "鼠标中键双击适应视图",
+      "name": "两次间隔过久的中键点击不误触适应视图",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "鼠标中键双击适应视图",
+      "name": "中键拖动平移仍然可用",
       "ok": true,
       "detail": ""
     },

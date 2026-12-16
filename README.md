@@ -1,12 +1,22 @@
 # MeshView Studio
 
-**桌面三维网格查看工具 · v0.2.0**
+**桌面三维网格查看工具 · v0.3.0**
 
 面向 Windows 的高精度 OBJ 网格查看与诊断工具，交互方式参考 MeshLab：左键旋转、右键平移、滚轮以光标下的真实网格表面为锚点缩放。支持多边形、三角面、线框、线段与点云；拾取结果读取的是 Float64 原始坐标，不以 GPU 深度缓冲为依据。
 
 当前版本仍为**只读查看版**：`编辑`、`网格`、`处理` 菜单里的编辑和滤波命令是预留项，查看、拾取、显示、多窗口与视图分割均已可用。
 
 ![MeshView Studio：锁定拾取面片](docs/screenshots/03-picking-locked.png)
+
+## v0.3.0 改动
+
+| 项 | 说明 |
+| --- | --- |
+| 中键双击适应视图 | 在任意（单视口或分割后的）视口上，鼠标中键连续点击两次且不拖动 → 对活动视口执行与 `F` 相同的「适应全部可见模型」，保留当前旋转朝向；只改距离和枢轴。单次中键点击、中键拖动平移、左/右键操作、间隔过久的两下点击都不会触发。 |
+| 启动速度：换用一次解压的快速版 | 旧 `portable.exe` 每次启动都自解压约 400 MB 到临时目录、退出后删除；检查环境实测约占 11 秒 / 次。新推荐的 **快速 ZIP 包**只需解压一次，之后直接运行 `MeshView Studio.exe`。同一环境测得再次启动到页面目标约 **3.3–3.7 s**、应用就绪约 **4.2–4.3 s**（0.2.0 便携版同环境约 15–17 s；0.3.0 便携版实测亦约 14–21 s）。 |
+| 启动速度：应用内优化 | ① 主窗口立即显示（深色底，与欢迎页一致），不再等 `ready-to-show`；② 把 WebGL 上下文、着色器与默认渲染资源初始化推迟到界面首次可绘制之后，静态界面先出现；③ 7 个着色器程序改成先全部发出编译 / 链接、再统一收取结果，驱动可并行编译：实测编译阶段由约 505 ms 降到约 125–175 ms，光栅器总初始化约 1.0 s → 0.64–0.70 s。 |
+
+详细的启动耗时拆分、测量方法与对比见 [docs/STARTUP.md](docs/STARTUP.md)。日常使用请用快速 ZIP 包；单文件便携版保留作为偶尔临时打开的选择。
 
 ## v0.2.0 改动
 
@@ -36,19 +46,34 @@
 
 ## 快速开始
 
-### 直接运行
+### 直接运行（推荐：快速解压版）
+
+下载 [release/MeshView-Studio-0.3.0-x64-fast.zip](release/MeshView-Studio-0.3.0-x64-fast.zip)（约 130 MB）。
 
 ```text
-release/MeshView-Studio-0.2.0-x64-portable.exe
+1. 把 ZIP 整个解压到固定文件夹，例如 D:\Apps\MeshView Studio\
+2. 打开该文件夹，运行 “MeshView Studio.exe”
+3. 以后都直接运行这个 exe（也可以发送到桌面快捷方式）
 ```
 
-- Windows x64 便携版，无需安装；首次启动需解压到临时目录，约几秒。
+- **不要直接在 ZIP 预览里双击 exe**；先完整解压。解压只需做一次，之后启动不会重复解压。包内附有 `使用说明.txt`。
+- 本机实测：PowerShell `Expand-Archive` 解压一次性约 10 s；解压后的**下一次（首次）启动**可能因 Windows 扫描新文件而更慢，再之后回到约 4 s。如果你的系统带实时防护，首次启动更慢属于正常现象。
+- 可把 `MeshView Studio.exe` 固定到任务栏或开始菜单；程序本体约 400 MB，需要相应磁盘空间。
 - 可以把 `.obj` 拖入窗口，或用命令行传入 OBJ 路径。
 - 未做代码签名，SmartScreen 可能提示“未知发布者”。
 - 需要支持 WebGL 2 的显卡和驱动；在 Windows 上建议启用硬件加速。
 - 同时打开多个工程时，每个窗口需要自己的 WebGL 上下文；分割视图会在同一窗口内再创建一个上下文，百万面片场景会多占一份显存。
 
-![Windows 便携版原生窗口](docs/screenshots/16-desktop-native.png)
+### 偶尔使用：单文件便携版
+
+```text
+release/MeshView-Studio-0.3.0-x64-portable.exe
+```
+
+- 只有一个 exe，适合放在 U 盘 / 临时机器上偶尔打开；**每次启动**都会先把整个应用解压到临时目录并在退出时删除，因此明显慢于快速 ZIP 包，不作为日常推荐。
+- 其余行为与快速版一致。
+
+![Windows 原生窗口](docs/screenshots/16-desktop-native.png)
 
 ### 从源码运行
 
@@ -67,8 +92,10 @@ $env:MESHVIEW_DEV_URL = 'http://127.0.0.1:5173'; npm start   # 另一个终端
 
 ```powershell
 npm test                 # 23 个单元测试：解析 / 相机 / BVH / 边拓扑
-npm run test:e2e         # 85 项浏览器端 E2E（真实 WebGL 2）
+npm run test:e2e         # 90 项浏览器端 E2E（真实 WebGL 2）
 npm run bench            # 百万三角面基准（首次自动生成 .benchmark-cache/million-grid.obj）
+npm run pack:fast        # 生成推荐的快速 ZIP（win-unpacked 打包）
+npm run pack:portable    # 生成单文件便携 EXE（每次启动自解压）
 npm run docs:screenshots # 重新生成 docs/screenshots 的界面截图
 npm run icons            # 重新生成 build/icon.ico 与 build/icon.png
 ```
@@ -81,6 +108,7 @@ E2E 与基准脚本自动启动独立端口的 Vite Preview 和无头 Chrome（W
 | --- | --- |
 | 左键拖动 | 围绕当前枢轴旋转视图 |
 | 右键 / 中键拖动，`Shift` + 左键拖动 | 平移视图 |
+| **鼠标中键双击** | 适应全部可见模型（活动视口），保留当前旋转朝向；拖动中键仍为平移 |
 | 滚轮 | 朝光标下的真实网格表面点缩放；无命中时围绕当前枢轴缩放 |
 | `Shift` + 滚轮 | 加速缩放（约 3× / 刻度），用于快速进入 1e-8 薄层；受缩放安全下限保护 |
 | 悬停 / 左键单击 | 实时拾取 / 锁定拾取；再次点击同一元素或 `Esc` 解锁 |
@@ -187,37 +215,38 @@ E2E 与基准脚本自动启动独立端口的 Vite Preview 和无头 Chrome（W
 
 完整数值推导、误差预算与夹具见 [docs/PRECISION.md](docs/PRECISION.md)，模块说明见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
-## 性能基准（v0.2.0，RTX 3090）
+## 性能基准（v0.3.0，RTX 3090）
 
 环境：Chrome 120 headless，ANGLE Direct3D 11，NVIDIA GeForce RTX 3090；视口 864 × 785 CSS px。模型：501,264 个四边形 = **1,002,528 三角面**，502,681 顶点，28.5 MB OBJ。
 
 | 指标 | 实测 |
 | --- | ---: |
-| 文件选择 → 首帧 + 加载卡关闭（墙钟） | **861.7 ms** |
-| 应用内端到端（读取 + 解析 + GPU 上传 + 首帧） | **776.2 ms** |
-| Worker 解析 | 677.1 ms |
-| 后台 BVH（首帧后） | 511.6 ms |
-| 后台 BVH + 网格边邻接拓扑全部就绪 | 1193.9 ms（两个 Worker 并行，自首帧后计） |
-| 光滑模式旋转 | 60 fps（60.01），p95 16.8 ms |
+| 文件选择 → 首帧 + 加载卡关闭（墙钟） | **784 ms** |
+| 应用内端到端（读取 + 解析 + GPU 上传 + 首帧） | **716.3 ms** |
+| Worker 解析 | 623.6 ms |
+| 后台 BVH（首帧后） | 427.2 ms |
+| 后台 BVH + 网格边邻接拓扑全部就绪 | 976.4 ms（两个 Worker 并行，自首帧后计） |
+| 光滑模式旋转 | 60 fps，p95 16.8 ms |
 | 光滑模式平移 | 120 Hz rAF 读数（无头合成器未锁 60 Hz），p95 16.7 ms |
 | 光滑模式连续缩放 | 60 fps，p95 16.7 ms |
 | 线框模式旋转（边索引预热后） | 60 fps，p95 16.7 ms，3,007,584 条边段 |
-| 首次切换到线框的一次性边缓冲构建 + 上传 | 23.6 ms |
+| 首次切换到线框的一次性边缓冲构建 + 上传 | 23.7 ms |
 
-> 帧节奏通过页内 rAF 时间戳测得；CPU 提交耗时（JS 侧光滑 0.2 ms / 线框 0.3 ms）与 GPU 异步执行不是同一概念。边拓扑在后台 Worker 中构建，E2E / 基准会等它结束再测帧节奏，不会把一次性索引成本误算为持续交互成本。实际数据与日志在 [docs/reports/benchmark.json](docs/reports/benchmark.json)。
+> 帧节奏通过页内 rAF 时间戳测得；CPU 提交耗时（JS 侧光滑 0.1 ms / 线框报告取整 0 ms）与 GPU 异步执行不是同一概念。边拓扑在后台 Worker 中构建，E2E / 基准会等它结束再测帧节奏，不会把一次性索引成本误算为持续交互成本。实际数据与日志在 [docs/reports/benchmark.json](docs/reports/benchmark.json)。
 
 ## 验证与测试
 
 - **单元测试 23 项**：`tests/objParser.test.ts`（10）、`tests/camera.test.ts`（7：矩阵、射线、投影、缩放锚点、小数显示、最小缩放保护、枢轴感知裁剪）、`tests/bvh.test.ts`（3）、`tests/edgeTopology.test.ts`（3：四边形共享边邻接、开边界、空几何）。
-- **E2E 验收 85 项**（[docs/reports/e2e-hardware.json](docs/reports/e2e-hardware.json)、[docs/reports/e2e-swiftshader.json](docs/reports/e2e-swiftshader.json)）：在原 57 项基础上新增：
+- **E2E 验收 90 项**（[docs/reports/e2e-hardware.json](docs/reports/e2e-hardware.json)、[docs/reports/e2e-swiftshader.json](docs/reports/e2e-swiftshader.json)）：在原 57 项基础上新增：
   - 背面补光开启 / 关闭的正面与反向面片像素亮度对比（光滑与渲染样式）；
   - 网格边界与对角线拾取、两个邻接原面片的摘要与详情；
   - 大坐标模型 Shift+滚轮极限放大 → 转动 → 滚轮缩回的连续表面回归检查；
   - 偏离场景中心的轨道枢轴旋转后缩回时 near / far 覆盖场景包围球；
   - 视图水平 / 垂直分割、独立相机、第二视口拾取、取消分割；
   - 新建工程窗口、独立工程场景；
-  - 精简界面元素不存在、拾取信息字体放大。
-- **SwiftShader 软件 GPU** 同样执行完整 85 项验收，用于确认功能不依赖某一家光栅器实现；软件渲染不用于性能结论。
+  - 精简界面元素不存在、拾取信息字体放大；
+  - 中键双击适应视图（改变视角 → 单击不触发 → 双击恢复 → 慢速双击不触发 → 中键拖动平移仍可用）。
+- **SwiftShader 软件 GPU** 同样执行完整 90 项验收，用于确认功能不依赖某一家光栅器实现；软件渲染不用于性能结论。
 - **真实 testdata 只读抽查**：`VisualParts/bunny.obj`（6,002v / 12,000t）、`foldFaceMesh.obj`（8v / 6t）、`cacle.obj`（42v / 40t）、`twofacets.obj`（4v / 2t）、`visualTerrMesh_39.obj`（16,799v / 33,183t，载入约 181 ms）均可正常打开，无解析警告。原始数据未复制进工程或发布包。
 - **桌面壳**：在 Electron 38 中实测 `文件 → 新建工程窗口` 与 `Ctrl+N` 创建独立窗口；第二个窗口保持空工程，在其中一个窗口载入模型不会改变另一个窗口的场景。也测试了从外部再次启动 Electron 进程创建独立工程窗口。
 
@@ -245,11 +274,11 @@ meshViewer/
 │  │  ├─ bvh.worker.ts
 │  │  └─ edge.worker.ts         # 边邻接拓扑后台构建（新增）
 │  └─ ui/{icons,hero,menus}.ts
-├─ scripts/                     # e2e / bench / capture-docs / fixtures / icons
+├─ scripts/                     # e2e / bench / capture-docs / package-fast / fixtures / icons
 ├─ tests/                       # Vitest 单元测试 + 夹具（含 backface-pair.obj）
 ├─ public/samples/              # 四个生成样例
 ├─ docs/                        # 架构 / 精度 / 基准 / 截图 / 归档报告
-├─ release/                     # 0.2.0 便携 EXE + win-unpacked
+├─ release/                     # 0.3.0 快速 ZIP + 便携 EXE + win-unpacked
 └─ README.md
 ```
 
@@ -262,7 +291,8 @@ meshViewer/
 - 单文件缓冲区上限约 2.6 GB；内存与显存限制实际可打开体积。
 - 网格边屏幕分桶按需在相机变化后重建，百万面第一次进入「线段 / 边」模式的悬停可能有一次性构建延迟（与顶点分桶同理）；后台边拓扑本身约 1 秒，期间不影响旋转 / 缩放。
 - 工程多开时每个窗口独立渲染；显存占用按窗口数线性增加。分割视图额外占用一份顶点 / 索引 / 边缓冲与一个 WebGL 上下文。
-- 未做签名；只有 NSIS 便携目标，无 MSI 安装包。窗口偏好与最近打开按用户配置目录共享，工程场景不共享。
+- 未做签名；提供快速 ZIP 与 NSIS 单文件便携目标，无 MSI 安装包。窗口偏好与最近打开按用户配置目录共享，工程场景不共享。
+- 快速 ZIP 第一次解压约需 10 s、占用约 400 MB 磁盘；解压后首次启动可能受系统实时扫描影响。启动耗时随机器、SSD / 磁盘缓存与安全软件差异较大；本页数据来自当前检查机，不是所有机器的保证值。
 - 原生文件 / 保存对话框路径未由自动化覆盖（文件读取、路径打开与剪贴板 IPC 已实测）；渲染只在 ANGLE D3D11、SwiftShader 与 RTX 3090 + Electron 桌面窗口上做过验证。
 
 ## 依赖与网络
@@ -271,4 +301,4 @@ meshViewer/
 
 下载 Electron 二进制若连接 GitHub 超时，安装前可设置 `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/`；重新打包时同时设置 `ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/`。未设置时不影响运行，只影响首次安装 / 打包。
 
-更多文档：[架构说明](docs/ARCHITECTURE.md) · [精度验证](docs/PRECISION.md) · [性能基准](docs/BENCHMARK.md) · [界面截图目录](docs/screenshots) · [测试报告归档](docs/reports)
+更多文档：[架构说明](docs/ARCHITECTURE.md) · [启动速度](docs/STARTUP.md) · [精度验证](docs/PRECISION.md) · [性能基准](docs/BENCHMARK.md) · [界面截图目录](docs/screenshots) · [测试报告归档](docs/reports)

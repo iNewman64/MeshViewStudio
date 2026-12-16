@@ -117,7 +117,10 @@ function createWindow(fileToOpen = '') {
     height: 930,
     minWidth: 1100,
     minHeight: 690,
-    show: false,
+    // Show the dark-background window immediately; the renderer paints its static UI
+    // before deferred WebGL initialization. This removes the blank wait before the
+    // former ready-to-show gate without exposing a white flash.
+    show: true,
     backgroundColor: '#0f131a',
     title: 'MeshView Studio',
     titleBarStyle: 'hidden',
@@ -139,9 +142,6 @@ function createWindow(fileToOpen = '') {
   windows.add(win);
   const wcId = win.webContents.id;
   launchFiles.set(wcId, fileToOpen || '');
-  win.once('ready-to-show', () => {
-    win.show();
-  });
   win.on('closed', () => {
     windows.delete(win);
     launchFiles.delete(wcId);

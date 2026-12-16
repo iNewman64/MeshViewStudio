@@ -1,6 +1,6 @@
 # MeshView Studio 架构说明
 
-版本 0.2.0 · 只读高精度查看版
+版本 0.3.0 · 只读高精度查看版
 
 ## 1. 设计目标
 
@@ -10,7 +10,7 @@ MeshView Studio 的第一版要在桌面端把三件事做扎实：
 2. **显示准确**：从 `1e+30` 到 `1e-30` 的几何数量级、`1e-8` 的超薄层间距、10 位小数坐标显示都不失真；GPU 画面与 CPU 拾取严格对齐。
 3. **便于演化**：解析、数据契约、拾取、相机、渲染、UI 与桌面壳解耦，编辑 / 处理菜单作为显式预留接口存在，不把“查看器”写死成最终形态。
 
-非目标（v0.2.0）：网格修改内核、贴图渲染、PLY / STL、多选、撤销栈与工程文件。
+非目标（v0.3.0）：网格修改内核、贴图渲染、PLY / STL、多选、撤销栈与工程文件。
 
 ## 2. 总览
 
@@ -323,7 +323,7 @@ far    = D + max(fitPad, 12 * D)
 
 - 相机 `viewRotationParts` 矩阵 × 向量等于与 basis 的点积；`rayFromScreen` 原点在所有像素一致；`project` 与 `rayFromScreen` 互为逆；`zoomTowardPoint` 保持屏幕坐标不变。
 - E2E 在 1e-8 薄片上先验证俯视读 `z=1e-8`，再以内部像素为锚点连续 45 次滚轮（每档中途读光标处 `gl.readPixels` 与相机距离，镜头缩至 <1e-5 世界单位），断言无背景穿透、读数一直为上层，随后翻转到下方读 `z=0`。
-- E2E 的 85 项检查（v0.2.0）覆盖界面、菜单、文件树、IO 反馈以及新增的背面明暗、网格边拾取、极限缩放回归、视图分割与多窗口独立场景。
+- E2E 的 90 项检查（v0.3.0）覆盖界面、菜单、文件树、IO 反馈以及新增的背面明暗、网格边拾取、极限缩放回归、视图分割、多窗口独立场景与中键双击适应视图。
 
 ## 13. 扩展路线图
 
@@ -405,3 +405,29 @@ far     = D + farPad
 ### 16.6 界面精简
 
 移除的标识：`gpu-chip`、`.tips-section`、`.left-footer`、`.inspector-footnote`、`lighting-hint`、`.menubar-hint`、hero 插画与卖点标签。保留的 DOM ID 被测试锁定，例如 `#viewport` 仍指主 pane canvas。样式在 `src/styles.css` 末尾的 “Round 2” 区覆盖旧值：左栏 246 px、右栏 338 px；欢迎页为中性「打开 OBJ 网格」入口；检查器坐标 12.5 px、字段 11.5 px、类型 12 px；菜单注解和 redundant notes 移除，预留项只保留简短分组标题。`.welcome-icon` 用静态 cube 图标替换原 `buildHeroArt()`。界面没有新增框架或图标库依赖。
+
+## 17. v0.3.0 增量：中键双击与启动优化
+
+### 17.1 中键双击适应视图
+
+浏览器的 `dblclick` 只对主键（左键）可靠触发，因此 `bindPaneInput` 自己识别中键双击：`lastMiddleClick = { time, x, y, paneIndex }`。每次中键 `pointerup` 且本次没有移动（`DragState.moved === false`）时：
+
+- 若同 pane、距上次点击 ≤ 500 ms、位置差 ≤ 6 px → 清空状态并调用 `fitScene()`（活动视口适应全部可见模型，等价 `F`，保留 yaw / pitch）。
+- 否则记录本次点击为新的 first click。
+- 中键移动超过 2 px 成为平移时在 pointermove 立即清空 `lastMiddleClick`；任何非中键的 pointerdown 也清空；不同 pane 不合并。单次中键点击、慢速两次点击不会触发适应视图，中键拖动平移保持原行为。
+
+pointerdown 早先已调用 `setActivePane(pane.index)`，因此分割视图下在哪个 pane 双击就在哪个 pane 做适应。`fitScene` 只改变活动 pane 的 `distance` 与 `target`（场景包围球中心），其他 pane 的相机不变。E2E 的「鼠标中键双击适应视图」分组覆盖 5 项：改变视角、单次不触发、双击恢复且保留朝向、间隔 >500 ms 不触发、拖动平移仍可用。
+
+### 17.2 启动：窗口先出现、WebGL 后初始化
+
+`electron/main.cjs` 的 `BrowserWindow` 改为 `show: true`；`backgroundColor: '#0f131a'` 与欢迎页底色一致，因此不会闪白。`src/main.ts` 的 `start()` 先 `initStaticIcons / prefs / initSwatches / bindUi / MenuController / syncAllUi / handleResize` 并安装 resize 观察；然后 `await yieldForFirstPaint()`，只在这之后才 `setupRenderer()`：
+
+- 该等待是 `requestAnimationFrame(() => setTimeout(resolve, 0))`，另有 90 ms 定时兜底（隐藏 / 节流的窗口可能不触发 rAF），避免启动被浏览器帧调度卡住。
+- 在没有 renderer 的短暂阶段，`handleResize()` 直接返回；`syncAllUi()` 的模型 / 相机依赖路径均在空场景安全。renderer 创建后再同步一次 UI 与尺寸。
+- 这使欢迎页 / 工作台先绘制，随后同步的 WebGL2 context 与程序创建在已显示的窗口内完成，首帧内容不再等待整个 GPU 管线。
+
+着色器并行化：`MeshRenderer.createProgramBatch(specs)` 对 7 个程序先全部 compileShader（14 个）并 linkProgram，再统一检查 COMPILE / LINK 状态与取 uniform（`createProgram` 已由该批处理替换）。实测程序阶段 499.5 → 123–175 ms，渲染器构造 1019.7 → 625–698 ms（context 创建约 0.49–0.58 s 是剩余主要部分，取决于 GPU 进程）。`initTiming` 与 `window.__meshview.getStartupTiming()` 用于诊断；E2E 只依赖最终状态。
+
+### 17.3 分发：快速 ZIP 取代每次自解压
+
+新增 `scripts/package-fast.mjs` / `npm run pack:fast`：先 `npm run pack:dir`，在 `release/win-unpacked` 写入 `使用说明.txt`，再 `Compress-Archive -CompressionLevel Optimal` 生成 `release/MeshView-Studio-0.3.0-x64-fast.zip`（130.2 MB，解压后约 400 MB）。用户解压一次后直接运行 `MeshView Studio.exe`；不再有 portable NSIS 每次启动的 `RMDir /r` → 解压 → 退出清理步骤。原 `pack:portable` 保留作临时单文件用途。`scripts/bench-startup.mjs` / `npm run bench:startup` 通过 CDP 轮询 `app://bundle` 页面目标与 `window.__meshview` 测量 target / app-ready 时间并保存 `test-results/startup.json`。详细实测与误差来源见 [STARTUP.md](STARTUP.md)。

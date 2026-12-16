@@ -1,6 +1,6 @@
 {
   "name": "meshview-studio",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "MeshView Studio — 面向大规模网格的高精度桌面 3D 查看与诊断工作台",
   "author": "MeshView Studio",
@@ -16,10 +16,12 @@
     "test:watch": "vitest",
     "test:e2e": "npm run build && node scripts/e2e.mjs",
     "bench": "node scripts/bench.mjs",
+    "bench:startup": "node scripts/bench-startup.mjs",
     "fixtures": "node scripts/generate-fixtures.mjs",
     "icons": "node scripts/generate-icons.mjs",
     "docs:screenshots": "node scripts/capture-docs.mjs",
     "pack:dir": "npm run build && electron-builder --win dir",
+    "pack:fast": "node scripts/package-fast.mjs",
     "pack:portable": "npm run build && electron-builder --win portable"
   },
   "devDependencies": {

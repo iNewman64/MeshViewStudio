@@ -1,6 +1,6 @@
 # 精度设计与验证
 
-本页记录 MeshView Studio 0.2.0 在高精度查看上的具体约束、误差来源与验证用例。实现细节见 [ARCHITECTURE.md](ARCHITECTURE.md#5-场景gpu-与坐标精度) 与 [v0.2 增量设计](ARCHITECTURE.md#165-视图裁剪与缩放安全边界)。
+本页记录 MeshView Studio 0.3.0 在高精度查看上的具体约束、误差来源与验证用例（精度与缩放边界自 v0.2.0 起保持）。实现细节见 [ARCHITECTURE.md](ARCHITECTURE.md#5-场景gpu-与坐标精度) 与 [v0.2 增量设计](ARCHITECTURE.md#165-视图裁剪与缩放安全边界)。
 
 ## 需求对应的验证结论
 
@@ -128,7 +128,7 @@ npm test
   - 居中视图的 near 保持 `D-1.25R`；离轴枢轴视图的 near / far 完整覆盖场景包围球（旧公式会失败的反例）。
 - `tests/edgeTopology.test.ts`（3）：两个四边形拼片的唯一三角边计数、共享边邻接 [0,1]、边界 vs 对角线标记、单面开边界与顶点云空拓扑。
 
-### E2E 回归（85 项，硬件与 SwiftShader 双后端）
+### E2E 回归（90 项，硬件与 SwiftShader 双后端）
 
 ```powershell
 npm run test:e2e
@@ -150,7 +150,7 @@ $env:MESHVIEW_GPU = 'swiftshader'; npm run test:e2e
 
 ### SwiftShader 结果
 
-2026-12-15 使用 `MESHVIEW_GPU=swiftshader npm run test:e2e` 运行完整的 85 项套件，结果 **85/85 通过**（归档日志 [reports/e2e-swiftshader.log](reports/e2e-swiftshader.log)，归档报告 [reports/e2e-swiftshader.json](reports/e2e-swiftshader.json)）。测试包括 45 档薄片缩放与翻转后下层拾取，以及新增的背面补光像素阈值、网格边拾取、视图分割与工程多开。SwiftShader 在旧的 `1e-6R` 下限处仍会出现大片灰色背面，因此最终把统一安全下限提高到 `5e-6R`（`precision-tetra` 的极限放大停在 4.15e-6 并通过 96×64 连续表面检查）。软件光栅与硬件 D3D11 的结果均表明“1e-8 薄片在极端缩放下显示正确”不依赖某一家 GPU 实现。
+2026-12-16 使用 `MESHVIEW_GPU=swiftshader npm run test:e2e` 运行完整的 90 项套件，结果 **90/90 通过**（归档日志 [reports/e2e-swiftshader.log](reports/e2e-swiftshader.log)，归档报告 [reports/e2e-swiftshader.json](reports/e2e-swiftshader.json)）。测试包括 45 档薄片缩放与翻转后下层拾取，以及 v0.2 新增的背面补光像素阈值、网格边拾取、视图分割、工程多开与 v0.3 的中键双击适应视图。SwiftShader 在旧的 `1e-6R` 下限处仍会出现大片灰色背面，因此最终把统一安全下限提高到 `5e-6R`（`precision-tetra` 的极限放大停在 4.15e-6 并通过 96×64 连续表面检查）。软件光栅与硬件 D3D11 的结果均表明“1e-8 薄片在极端缩放下显示正确”不依赖某一家 GPU 实现。
 
 ### 已知数值边界
 

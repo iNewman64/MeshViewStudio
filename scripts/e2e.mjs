@@ -667,6 +667,70 @@ try {
   check('取消分割回到单视口并回到主相机', unsplit.state.paneCount === 1 && unsplit.state.activePane === 0 && !unsplit.secondary && unsplit.width > 700, JSON.stringify(unsplit));
   await page.close();
 
+  // ── 10b. Middle-button double-click fits the active view ──────────────────
+  section('鼠标中键双击适应视图');
+  page = await freshPage(context);
+  await page.setInputFiles('#file-input', path.join(SAMPLES, 'torus-knot.obj'));
+  await waitForModelLoaded(page);
+  await waitForBvhReady(page);
+  await page.waitForTimeout(220);
+  const boxM = await page.locator('#viewport').boundingBox();
+  const mx = boxM.x + boxM.width * 0.5;
+  const my = boxM.y + boxM.height * 0.5;
+  const camFit = await page.evaluate(() => window.__meshview.getDebug().camera);
+  await page.mouse.move(mx, my);
+  await page.mouse.down();
+  await page.mouse.move(mx + 140, my + 30, { steps: 10 });
+  await page.mouse.up();
+  await page.waitForTimeout(160);
+  for (let i = 0; i < 4; i++) {
+    await page.mouse.wheel(0, -100);
+    await page.waitForTimeout(24);
+  }
+  await page.waitForTimeout(220);
+  const camChanged = await page.evaluate(() => window.__meshview.getDebug().camera);
+  check('中键双击前先改变视角', Math.abs(camChanged.yaw - camFit.yaw) > 0.2 && camChanged.distance < camFit.distance * 0.8, JSON.stringify({ fit: { d: camFit.distance, yaw: camFit.yaw }, changed: { d: camChanged.distance, yaw: camChanged.yaw } }));
+  await page.mouse.click(mx, my, { button: 'middle' });
+  await page.waitForTimeout(120);
+  const camSingle = await page.evaluate(() => ({ cam: window.__meshview.getDebug().camera, locked: window.__meshview.getState().locked }));
+  check('单次中键单击不触发适应视图、不改锁定', Math.abs(camSingle.cam.distance - camChanged.distance) < 1e-6 && camSingle.locked === null, JSON.stringify({ dAfter: camSingle.cam.distance, expected: camChanged.distance }));
+  await page.waitForTimeout(620);
+  await page.mouse.click(mx, my, { button: 'middle' });
+  await page.waitForTimeout(70);
+  await page.mouse.click(mx, my, { button: 'middle' });
+  await page.waitForTimeout(300);
+  const camDouble = await page.evaluate(() => window.__meshview.getDebug().camera);
+  const nearVec = (a, b) => Math.max(...a.map((v, i) => Math.abs(v - b[i])));
+  check(
+    '鼠标中键双击恢复全部可见模型的适应视图并保留当前朝向',
+    Math.abs(camDouble.distance - camFit.distance) < camFit.distance * 1e-5 &&
+      nearVec(camDouble.target, camFit.target) < 1e-5 &&
+      Math.abs(camDouble.yaw - camChanged.yaw) < 1e-6 &&
+      Math.abs(camDouble.pitch - camChanged.pitch) < 1e-6,
+    JSON.stringify({ fitted: { d: camDouble.distance, t: camDouble.target, yaw: camDouble.yaw, pitch: camDouble.pitch }, expected: { d: camFit.distance, t: camFit.target, yaw: camChanged.yaw, pitch: camChanged.pitch } }),
+  );
+  for (let i = 0; i < 3; i++) {
+    await page.mouse.wheel(0, -100);
+    await page.waitForTimeout(24);
+  }
+  await page.waitForTimeout(180);
+  const camSlowStart = await page.evaluate(() => window.__meshview.getDebug().camera);
+  await page.waitForTimeout(540);
+  await page.mouse.click(mx, my, { button: 'middle' });
+  await page.waitForTimeout(620);
+  await page.mouse.click(mx, my, { button: 'middle' });
+  await page.waitForTimeout(180);
+  const camSlow = await page.evaluate(() => window.__meshview.getDebug().camera);
+  check('两次间隔过久的中键点击不误触适应视图', Math.abs(camSlow.distance - camSlowStart.distance) < 1e-6 && camSlow.distance < camFit.distance * 0.8, JSON.stringify({ afterSlow: camSlow.distance, before: camSlowStart.distance }));
+  await page.mouse.move(mx, my);
+  await page.mouse.down({ button: 'middle' });
+  await page.mouse.move(mx + 50, my + 16, { steps: 6 });
+  await page.mouse.up({ button: 'middle' });
+  await page.waitForTimeout(220);
+  const camPan = await page.evaluate(() => window.__meshview.getDebug().camera);
+  check('中键拖动平移仍然可用', Math.hypot(camPan.target[0] - camSlow.target[0], camPan.target[1] - camSlow.target[1], camPan.target[2] - camSlow.target[2]) > 1e-4, JSON.stringify({ before: camSlow.target, after: camPan.target }));
+  await page.close();
+
   // ── 11. Independent project windows (browser fallback path) ───────────────
   section('工程多开：独立窗口与独立场景');
   page = await freshPage(context);

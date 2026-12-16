@@ -330,6 +330,8 @@ class MeshViewApp {
   private fatalShown = false;
   private bvhPending = false;
   private pointerDownOnCanvas = false;
+  private lastMiddleClick: { time: number; x: number; y: number; paneIndex: number } | null = null;
+  private readonly startupTiming: Record<string, number> = {};
 
   private get view(): ViewPane {
     const pane = this.panes[this.activePaneIndex];
@@ -350,27 +352,42 @@ class MeshViewApp {
   }
 
   async start(): Promise<void> {
+    const timing = this.startupTiming;
+    timing.start = performance.now();
     this.initStaticIcons();
     this.loadPrefs();
     this.loadRecent();
     this.applyPanelState();
     this.initSwatches();
-    this.setupRenderer();
+    timing.iconsPrefsSwatches = performance.now();
     this.bindUi();
     this.menus = new MenuController($('menubar'), () => buildMenus(this.menuState()), (action) => {
       void this.runAction(action);
     });
+    timing.uiBound = performance.now();
     this.syncAllUi();
     this.handleResize();
+    timing.prePaintUiReady = performance.now();
     window.addEventListener('resize', () => this.handleResize());
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver(() => this.handleResize());
       this.resizeObserver.observe($('viewport-wrap'));
     }
+    // Let the static workspace paint before creating the WebGL context, compiling shaders
+    // and uploading the default grid. On this class of GPU/driver that synchronous setup
+    // costs ~1 s; yielding here gets the window on screen roughly that much sooner.
+    await this.yieldForFirstPaint();
+    timing.afterPaintYield = performance.now();
+    this.setupRenderer();
+    timing.rendererReady = performance.now();
+    this.syncAllUi();
+    this.handleResize();
+    timing.uiReady = performance.now();
 
     if (this.bridge) {
       try {
         const launch = await this.bridge.getLaunchFile();
+        timing.launchFileQueried = performance.now();
         if (launch) await this.openPath(launch);
       } catch (err) {
         this.showToast(`读取启动文件失败：${this.errorMessage(err)}`, 'error');
@@ -444,6 +461,7 @@ class MeshViewApp {
           firstIdx: m ? Array.from(m.mesh.triangleIndices.slice(0, 6)) : null,
           proj: this.renderer ? Array.from(this.camera.projectionMatrix(new Float32Array(16), this.renderer.sceneUnit)) : null,
           renderer: this.renderer?.getRendererInfo() ?? null,
+          rendererInit: this.renderer?.initTiming ?? null,
         };
       },
       pickAtLocal: (x: number, y: number, paneIndex = this.activePaneIndex) => {
@@ -454,7 +472,32 @@ class MeshViewApp {
         const pane = this.panes[paneIndex];
         return pane ? pane.camera.project(p, pane.renderer.viewportWidth, pane.renderer.viewportHeight) : null;
       },
+      getStartupTiming: () => {
+        const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+        return {
+          ...this.startupTiming,
+          now: performance.now(),
+          domContentLoaded: nav?.domContentLoadedEventEnd ?? -1,
+          loadEventEnd: nav?.loadEventEnd ?? -1,
+          responseEnd: nav?.responseEnd ?? -1,
+        };
+      },
     };
+  }
+
+  private yieldForFirstPaint(): Promise<void> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (): void => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      // Hidden BrowserWindows may throttle rAF; the timer is a bounded fallback so startup
+      // can never stall on a frame callback.
+      requestAnimationFrame(() => setTimeout(finish, 0));
+      window.setTimeout(finish, 90);
+    });
   }
 
   // ───────────────────────────── Setup ─────────────────────────────
@@ -984,6 +1027,7 @@ class MeshViewApp {
       if (!pane.renderer) return;
       if (e.button === 0 || e.button === 1 || e.button === 2) {
         e.preventDefault();
+        if (e.button !== 1) this.lastMiddleClick = null;
         this.setActivePane(pane.index);
         canvas.focus({ preventScroll: true });
         const pan = e.button === 1 || e.button === 2 || (e.button === 0 && e.shiftKey);
@@ -1019,6 +1063,7 @@ class MeshViewApp {
         const total = Math.hypot(e.clientX - d.startX, e.clientY - d.startY);
         if (!d.moved && total > 2) {
           d.moved = true;
+          this.lastMiddleClick = null;
           wrap.classList.add('dragging');
           this.state.hover = null;
           this.updateMarkers();
@@ -1062,6 +1107,25 @@ class MeshViewApp {
       if (d.button === 0) {
         const info = this.pickAt(x, y, pane);
         this.handleViewportSelection(info);
+        return;
+      }
+      if (d.button === 1) {
+        // Browser dblclick events are defined for the primary button only, so detect a
+        // middle-button double click (two no-drag pan clicks) ourselves. A single middle
+        // click leaves the first-click timestamp; a drag clears it in pointermove.
+        const now = performance.now();
+        const prev = this.lastMiddleClick;
+        const isDouble =
+          prev !== null &&
+          prev.paneIndex === pane.index &&
+          now - prev.time <= 500 &&
+          Math.hypot(x - prev.x, y - prev.y) <= 6;
+        if (isDouble) {
+          this.lastMiddleClick = null;
+          this.fitScene();
+        } else {
+          this.lastMiddleClick = { time: now, x, y, paneIndex: pane.index };
+        }
       }
     };
     canvas.addEventListener('pointerup', finishPointer);
@@ -2798,6 +2862,7 @@ class MeshViewApp {
         row(['Shift', '滚轮'], '快速深度缩放') +
         `<div class="shortcut-row"><span>左键拖动 / 单击</span><span class="keys"><kbd>旋转</kbd><kbd>锁定</kbd></span></div>` +
         `<div class="shortcut-row"><span>右键或中键拖动</span><span class="keys"><kbd>平移视图</kbd></span></div>` +
+        `<div class="shortcut-row"><span>鼠标中键双击</span><span class="keys"><kbd>适应视图</kbd></span></div>` +
         `</div>` +
         `<div class="modal-note">滚轮以光标所在的网格表面点为锚点缩放；Shift + 滚轮加速。视图菜单可水平或垂直分割当前视图。</div>`,
     );

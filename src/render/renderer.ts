@@ -132,8 +132,11 @@ export class MeshRenderer {
   private selSignature = '';
   private selVertexCount = 0;
   private selAnchor: [number, number, number] = [0, 0, 0];
+  /** One-shot WebGL setup timings exposed for startup diagnostics. */
+  readonly initTiming: Record<string, number> = {};
 
   constructor(canvas: HTMLCanvasElement) {
+    const initStarted = performance.now();
     this.canvas = canvas;
     const gl = canvas.getContext('webgl2', {
       antialias: true,
@@ -146,20 +149,28 @@ export class MeshRenderer {
     });
     if (!gl) throw new Error('当前环境不支持 WebGL 2，无法启动高精度视图。');
     this.gl = gl;
+    this.initTiming.contextMs = performance.now() - initStarted;
 
-    this.surfaceFlat = this.createProgram('flat', FLAT_VS, FLAT_FS, [
-      'uViewRotHi', 'uViewRotLo', 'uTransHi', 'uTransLo', 'uProj', 'uBaseColor', 'uBacklight',
+    const programsStarted = performance.now();
+    // Issue every shader compile / program link before querying any status, so the driver
+    // can compile the seven programs concurrently instead of serializing each one.
+    const programs = this.createProgramBatch([
+      { name: 'flat', vsSource: FLAT_VS, fsSource: FLAT_FS, uniforms: ['uViewRotHi', 'uViewRotLo', 'uTransHi', 'uTransLo', 'uProj', 'uBaseColor', 'uBacklight'] },
+      { name: 'smooth', vsSource: SMOOTH_VS, fsSource: SMOOTH_FS, uniforms: ['uViewRotHi', 'uViewRotLo', 'uTransHi', 'uTransLo', 'uProj', 'uBaseColor', 'uBacklight'] },
+      { name: 'depth', vsSource: DEPTH_VS, fsSource: DEPTH_FS, uniforms: ['uViewRotHi', 'uViewRotLo', 'uTransHi', 'uTransLo', 'uProj'] },
+      { name: 'wire', vsSource: WIRE_VS, fsSource: WIRE_FS, uniforms: ['uViewRotHi', 'uViewRotLo', 'uTransHi', 'uTransLo', 'uProj', 'uColor'] },
+      { name: 'point', vsSource: POINT_VS, fsSource: POINT_FS, uniforms: ['uViewRotHi', 'uViewRotLo', 'uTransHi', 'uTransLo', 'uProj', 'uPointSize', 'uDepthBias', 'uColor'] },
+      { name: 'grid', vsSource: GRID_VS, fsSource: GRID_FS, uniforms: ['uViewRot', 'uOffsetHi', 'uOffsetLo', 'uProj'] },
+      { name: 'background', vsSource: BACKGROUND_VS, fsSource: BACKGROUND_FS, uniforms: ['uBgCenter', 'uBgMid', 'uBgEdge'] },
     ]);
-    this.surfaceSmooth = this.createProgram('smooth', SMOOTH_VS, SMOOTH_FS, [
-      'uViewRotHi', 'uViewRotLo', 'uTransHi', 'uTransLo', 'uProj', 'uBaseColor', 'uBacklight',
-    ]);
-    this.depth = this.createProgram('depth', DEPTH_VS, DEPTH_FS, ['uViewRotHi', 'uViewRotLo', 'uTransHi', 'uTransLo', 'uProj']);
-    this.wire = this.createProgram('wire', WIRE_VS, WIRE_FS, ['uViewRotHi', 'uViewRotLo', 'uTransHi', 'uTransLo', 'uProj', 'uColor']);
-    this.point = this.createProgram('point', POINT_VS, POINT_FS, [
-      'uViewRotHi', 'uViewRotLo', 'uTransHi', 'uTransLo', 'uProj', 'uPointSize', 'uDepthBias', 'uColor',
-    ]);
-    this.grid = this.createProgram('grid', GRID_VS, GRID_FS, ['uViewRot', 'uOffsetHi', 'uOffsetLo', 'uProj']);
-    this.background = this.createProgram('background', BACKGROUND_VS, BACKGROUND_FS, ['uBgCenter', 'uBgMid', 'uBgEdge']);
+    this.surfaceFlat = programs.flat;
+    this.surfaceSmooth = programs.smooth;
+    this.depth = programs.depth;
+    this.wire = programs.wire;
+    this.point = programs.point;
+    this.grid = programs.grid;
+    this.background = programs.background;
+    this.initTiming.programsMs = performance.now() - programsStarted;
 
     const bgVao = gl.createVertexArray();
     const selVao = gl.createVertexArray();
@@ -187,6 +198,7 @@ export class MeshRenderer {
     gl.vertexAttribPointer(1, 4, gl.FLOAT, false, GRID_STRIDE, 12);
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    this.initTiming.totalMs = performance.now() - initStarted;
   }
 
   getRendererInfo(): { renderer: string; vendor: string; version: string; maxTextureSize: number } {
@@ -265,37 +277,50 @@ export class MeshRenderer {
     this.gpuModels.delete(id);
   }
 
-  private createProgram(name: string, vsSource: string, fsSource: string, uniforms: string[]): ProgramInfo {
+  private createProgramBatch(
+    specs: Array<{ name: string; vsSource: string; fsSource: string; uniforms: string[] }>,
+  ): Record<string, ProgramInfo> {
     const gl = this.gl;
-    const compile = (type: number, src: string): WebGLShader => {
-      const shader = gl.createShader(type);
-      if (!shader) throw new Error(`无法创建着色器 (${name})`);
-      gl.shaderSource(shader, src);
-      gl.compileShader(shader);
-      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-        const log = gl.getShaderInfoLog(shader) ?? 'unknown shader error';
-        gl.deleteShader(shader);
-        throw new Error(`着色器编译失败 (${name}): ${log}`);
+    const pending = specs.map((spec) => {
+      const compile = (type: number, src: string): WebGLShader => {
+        const shader = gl.createShader(type);
+        if (!shader) throw new Error(`无法创建着色器 (${spec.name})`);
+        gl.shaderSource(shader, src);
+        gl.compileShader(shader);
+        return shader;
+      };
+      const vs = compile(gl.VERTEX_SHADER, spec.vsSource);
+      const fs = compile(gl.FRAGMENT_SHADER, spec.fsSource);
+      const program = gl.createProgram();
+      if (!program) throw new Error(`无法创建着色器程序 (${spec.name})`);
+      gl.attachShader(program, vs);
+      gl.attachShader(program, fs);
+      gl.linkProgram(program);
+      return { spec, vs, fs, program };
+    });
+    const result: Record<string, ProgramInfo> = {};
+    for (const item of pending) {
+      const { spec, vs, fs, program } = item;
+      if (!gl.getShaderParameter(vs, gl.COMPILE_STATUS)) {
+        const log = gl.getShaderInfoLog(vs) ?? 'unknown shader error';
+        throw new Error(`着色器编译失败 (${spec.name}): ${log}`);
       }
-      return shader;
-    };
-    const vs = compile(gl.VERTEX_SHADER, vsSource);
-    const fs = compile(gl.FRAGMENT_SHADER, fsSource);
-    const program = gl.createProgram();
-    if (!program) throw new Error(`无法创建着色器程序 (${name})`);
-    gl.attachShader(program, vs);
-    gl.attachShader(program, fs);
-    gl.linkProgram(program);
-    gl.deleteShader(vs);
-    gl.deleteShader(fs);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-      const log = gl.getProgramInfoLog(program) ?? 'unknown link error';
-      gl.deleteProgram(program);
-      throw new Error(`着色器链接失败 (${name}): ${log}`);
+      if (!gl.getShaderParameter(fs, gl.COMPILE_STATUS)) {
+        const log = gl.getShaderInfoLog(fs) ?? 'unknown shader error';
+        throw new Error(`着色器编译失败 (${spec.name}): ${log}`);
+      }
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+        const log = gl.getProgramInfoLog(program) ?? 'unknown link error';
+        gl.deleteProgram(program);
+        throw new Error(`着色器链接失败 (${spec.name}): ${log}`);
+      }
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      const u: Record<string, WebGLUniformLocation | null> = {};
+      for (const name of spec.uniforms) u[name] = gl.getUniformLocation(program, name);
+      result[spec.name] = { program, u };
     }
-    const u: Record<string, WebGLUniformLocation | null> = {};
-    for (const item of uniforms) u[item] = gl.getUniformLocation(program, item);
-    return { program, u };
+    return result;
   }
 
   private fillVertexData(mesh: MeshBuffers, anchor: readonly number[], unit: number): Float32Array {

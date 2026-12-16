@@ -1,0 +1,68 @@
+{
+  "generatedAt": "2026-12-16T01:19:48.683Z",
+  "exe": "D:\\code\\myproj\\meshViewer\\test-results\\fast-final\\MeshView Studio.exe",
+  "exeBytes": 210194432,
+  "platform": "win32",
+  "node": "v24.14.1",
+  "definitions": {
+    "targetMs": "spawn -> CDP page target app://bundle available (window is already visible)",
+    "appReadyMs": "spawn -> window.__meshview installed (WebGL + shaders + UI ready)",
+    "startupTiming": "performance.now() timestamps inside the renderer"
+  },
+  "runs": [
+    {
+      "run": 1,
+      "targetMs": 12265,
+      "appReadyMs": 13365,
+      "firstPaintMs": 1760,
+      "firstContentfulPaintMs": 1760,
+      "startupTiming": {
+        "start": 1284.2000000476837,
+        "iconsPrefsSwatches": 1287,
+        "uiBound": 1287.4000000953674,
+        "prePaintUiReady": 1289.1000001430511,
+        "afterPaintYield": 1311.5,
+        "rendererReady": 1988.3000001907349,
+        "uiReady": 1991.7000000476837,
+        "launchFileQueried": 1998.2000000476837,
+        "now": 2002.9000000953674,
+        "domContentLoaded": 1289.3000001907349,
+        "loadEventEnd": 1291.1000001430511,
+        "responseEnd": 895.1000001430511
+      },
+      "rendererInit": {
+        "contextMs": 505.69999980926514,
+        "programsMs": 153.20000004768372,
+        "totalMs": 659
+      },
+      "visibility": "visible"
+    },
+    {
+      "run": 2,
+      "targetMs": 3337,
+      "appReadyMs": 4185,
+      "firstPaintMs": 1500,
+      "firstContentfulPaintMs": 1500,
+      "startupTiming": {
+        "start": 1035.6000001430511,
+        "iconsPrefsSwatches": 1038,
+        "uiBound": 1038.6000001430511,
+        "prePaintUiReady": 1040.5,
+        "afterPaintYield": 1073.4000000953674,
+        "rendererReady": 1722.2999999523163,
+        "uiReady": 1725.7999999523163,
+        "launchFileQueried": 1731.6000001430511,
+        "now": 1734.7999999523163,
+        "domContentLoaded": 1040.7000000476837,
+        "loadEventEnd": 1045.1000001430511,
+        "responseEnd": 896.1000001430511
+      },
+      "rendererInit": {
+        "contextMs": 485.60000014305115,
+        "programsMs": 139.29999995231628,
+        "totalMs": 624.9000000953674
+      },
+      "visibility": "visible"
+    }
+  ]
+}
