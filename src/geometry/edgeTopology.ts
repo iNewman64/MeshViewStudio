@@ -39,46 +39,26 @@ class I32Grow {
   }
 }
 
-class U8Grow {
-  data = new Uint8Array(4096);
-  length = 0;
-  ensure(extra: number): void {
-    if (this.length + extra <= this.data.length) return;
-    let cap = this.data.length * 2;
-    while (cap < this.length + extra) cap *= 2;
-    const next = new Uint8Array(cap);
-    next.set(this.data.subarray(0, this.length));
-    this.data = next;
-  }
-  push(v: number): void {
-    this.ensure(1);
-    this.data[this.length++] = v;
-  }
-}
-
 /**
- * Builds the unique-edge / adjacent-face topology used by edge picking.
+ * Builds the unique-edge / adjacent-polygon topology used by edge picking.
  *
- * Every triangulation edge (including diagonals of triangulated n-gons) becomes pickable so
- * that anything drawn in wireframe mode can be selected. `edgeBoundary[i]` distinguishes
- * original polygon boundary edges from triangulation diagonals. Adjacent faces are unique
- * ORIGINAL OBJ polygon indices; a quad diagonal therefore has one adjacent face (the quad).
+ * Edges come only from the ORIGINAL OBJ polygon loops. The triangles used by WebGL to fill
+ * those polygons are a rasterization detail: their diagonals are not mesh edges, are not
+ * drawn in wireframe / overlay mode, and are not pickable. `edgeBoundary` is retained for
+ * callers that display the edge kind and is always 1 (every indexed edge is a polygon edge).
+ * Adjacent faces are unique ORIGINAL OBJ polygon indices.
  */
 export function buildEdgeTopology(
   vertexCount: number,
-  triangleIndices: Uint32Array,
-  triangleFace: Uint32Array,
   polygonOffsets: Uint32Array,
   polygonVertices: Uint32Array,
 ): EdgeTopologyData {
   if (vertexCount > 90_000_000) {
     throw new Error('顶点数量超过边界索引键的安全范围');
   }
-  const triCount = Math.floor(triangleIndices.length / 3);
   const edgeVerts = new U32Grow();
   const head = new I32Grow();
   const lastFace = new I32Grow();
-  const boundary = new U8Grow();
   const entryFace = new U32Grow();
   const entryNext = new I32Grow();
   const edgeMap = new Map<number, number>();
@@ -94,7 +74,6 @@ export function buildEdgeTopology(
       edgeMap.set(key, eid);
       head.push(-1);
       lastFace.push(-1);
-      boundary.push(0);
       edgeVerts.push2(lo, hi);
     }
     if (lastFace.data[eid] !== face) {
@@ -106,17 +85,6 @@ export function buildEdgeTopology(
     }
   }
 
-  for (let t = 0; t < triCount; t++) {
-    const a = triangleIndices[t * 3];
-    const b = triangleIndices[t * 3 + 1];
-    const c = triangleIndices[t * 3 + 2];
-    const face = triangleFace[t];
-    addEdge(a, b, face);
-    addEdge(b, c, face);
-    addEdge(c, a, face);
-  }
-
-  // Mark edges that are actual boundaries of original OBJ polygons.
   const faceCount = polygonOffsets.length - 1;
   for (let f = 0; f < faceCount; f++) {
     const start = polygonOffsets[f];
@@ -127,10 +95,7 @@ export function buildEdgeTopology(
       const a = polygonVertices[start + i];
       const b = polygonVertices[start + ((i + 1) % n)];
       if (a === b) continue;
-      const lo = a < b ? a : b;
-      const hi = a < b ? b : a;
-      const eid = edgeMap.get(lo * vertexCount + hi);
-      if (eid !== undefined) boundary.data[eid] = 1;
+      addEdge(a, b, f);
     }
   }
 
@@ -151,7 +116,7 @@ export function buildEdgeTopology(
     edgeVerts: edgeVerts.data.slice(0, edgeVerts.length),
     edgeFaceOffsets,
     edgeFaces: edgeFaces.data.slice(0, edgeFaces.length),
-    edgeBoundary: boundary.data.slice(0, boundary.length),
+    edgeBoundary: new Uint8Array(edgeCount).fill(1),
   };
 }
 

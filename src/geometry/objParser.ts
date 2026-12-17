@@ -178,6 +178,9 @@ export function parseObj(
   let pointCount = 0;
   let polygonsOver3 = 0;
   let maxFaceVertices = 0;
+  // The app historically treats meshes without an `s` record as smooth. Honour an
+  // explicit `s off` (or `s 0`) so flat polygon exports render as flat polygon faces.
+  let smoothShading = true;
   let warnings = 0;
   let hasColors = false;
   let inferredPoints = false;
@@ -763,7 +766,14 @@ export function parseObj(
       finishMaterial();
       return;
     }
-    // vt / vn / vp / s / mtllib / unknown directives and comments are ignored for viewing.
+    if (dlen === 1 && c0 === 115) {
+      // s off | s on | s <group>; tracked as a model-level shading flag for polygon display.
+      const value = decodeName(lb, nextNonSpace(q, end), end).trim().toLowerCase().split(/\s+/)[0] ?? '';
+      if (value === 'off' || value === '0') smoothShading = false;
+      else if (value === 'on' || /^\d+$/.test(value)) smoothShading = true;
+      return;
+    }
+    // vt / vn / vp / mtllib / unknown directives and comments are ignored for viewing.
   }
 
   let progressStep = Math.max(512 * 1024, Math.floor(len / 160));
@@ -900,6 +910,7 @@ export function parseObj(
     vertices: vertexCount,
     faces: faceCount,
     triangles: triangleCount,
+    smoothShading,
     lineRecords: lineRecordCount,
     lineSegments: lineSegmentCount,
     points: pointCount,
@@ -918,6 +929,7 @@ export function parseObj(
     positions: positions.toArray(),
     colors: hasColors ? colors.toArray() : null,
     vertexNormals,
+    smoothShading,
     vertexUsed,
     polygonOffsets: polygonOffsets.toArray(),
     polygonVertices: polygonVertices.toArray(),

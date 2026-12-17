@@ -18,6 +18,8 @@ export interface ParseStats {
   vertices: number;
   faces: number;
   triangles: number;
+  /** Model-level smoothing directive for polygon shading; `s off` makes 'smooth' render flat. */
+  smoothShading: boolean;
   lineRecords: number;
   lineSegments: number;
   points: number;
@@ -37,6 +39,8 @@ export interface MeshBuffers {
   positions: Float64Array;
   colors: Float32Array | null;
   vertexNormals: Float32Array;
+  /** Model-level smoothing directive; polygons with `s off` use per-polygon flat shading. */
+  smoothShading: boolean;
   vertexUsed: Uint8Array;
   polygonOffsets: Uint32Array;
   polygonVertices: Uint32Array;
@@ -108,7 +112,7 @@ export interface EdgePick {
   endpoints: [number, number];
   point: [number, number, number];
   length: number;
-  /** True for an original OBJ polygon boundary, false for a triangulation diagonal. */
+  /** Always true: pickable edges are original OBJ polygon edges; triangulation diagonals are not edges. */
   boundary: boolean;
   adjacentFaces: AdjacentFaceInfo[];
 }
@@ -130,12 +134,12 @@ export interface BVHData {
 }
 
 export interface EdgeTopologyData {
-  /** Unique triangulation edge endpoints: 2 vertex indices per edge. */
+  /** Unique original polygon edge endpoints: 2 vertex indices per edge. No triangulation diagonals. */
   edgeVerts: Uint32Array;
   /** CSR offsets into edgeFaces (unique adjacent original polygon faces per edge). */
   edgeFaceOffsets: Uint32Array;
   edgeFaces: Uint32Array;
-  /** 1 when the edge belongs to the boundary of an original OBJ polygon, 0 for a diagonal. */
+  /** Always 1: every indexed edge is an original OBJ polygon boundary. */
   edgeBoundary: Uint8Array;
 }
 

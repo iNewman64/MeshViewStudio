@@ -1,6 +1,7 @@
 import type { Mark } from '../audit/kernel';
 import type { MeshBuffers, RenderStyle, SceneModel } from '../types';
 import { hexToRgb, relativeLuminance, type RGB } from '../geometry/format';
+import { computePolygonNormal, makeNormalScratch } from '../geometry/objGeometry';
 import { OrbitCamera } from './camera';
 import {
   BACKGROUND_FS,
@@ -43,6 +44,8 @@ export interface RenderSettings {
 export interface RenderStats {
   renderMs: number;
   drawCalls: number;
+  /** Original polygon faces drawn (independent of the internal rasterization triangles). */
+  polygons: number;
   triangles: number;
   lines: number;
   points: number;
@@ -68,7 +71,14 @@ interface GpuModel {
   vaoEdge: WebGLVertexArrayObject;
   vaoLine: WebGLVertexArrayObject | null;
   vaoPoint: WebGLVertexArrayObject | null;
+  polygonCount: number;
   triCount: number;
+  edgeIndexCount: number;
+  /** Optional expanded fill buffer with one normal per original polygon corner. */
+  polyVbo: WebGLBuffer | null;
+  polyIbo: WebGLBuffer | null;
+  polyVao: WebGLVertexArrayObject | null;
+  polyUnit: number;
   lineIndexCount: number;
   pointCount: number;
   anchor: [number, number, number];
@@ -76,6 +86,7 @@ interface GpuModel {
 }
 
 const ATTR_STRIDE = 12 * 4; // posHi(3) + posLo(3) + normal(3) + color(3)
+const POLY_FLAT_MAX_CORNERS = 4_000_000;
 const GRID_STRIDE = 7 * 4; // position(3) + rgba(4)
 
 function mix(a: number, b: number, t: number): number {
@@ -281,6 +292,7 @@ export class MeshRenderer {
     gl.deleteBuffer(g.vbo);
     gl.deleteBuffer(g.triIbo);
     if (g.edgeIbo) gl.deleteBuffer(g.edgeIbo);
+    this.deletePolygonFlatBuffers(g);
     if (g.lineIbo) gl.deleteBuffer(g.lineIbo);
     if (g.pointIbo) gl.deleteBuffer(g.pointIbo);
     gl.deleteVertexArray(g.vaoFill);
@@ -430,7 +442,13 @@ export class MeshRenderer {
       vaoEdge,
       vaoLine,
       vaoPoint,
+      polygonCount: mesh.stats.faces,
       triCount: mesh.stats.triangles,
+      edgeIndexCount: 0,
+      polyVbo: null,
+      polyIbo: null,
+      polyVao: null,
+      polyUnit: 0,
       lineIndexCount: mesh.lineSegments.length,
       pointCount: mesh.points.length,
       anchor,
@@ -444,7 +462,95 @@ export class MeshRenderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, g.vbo);
     gl.bufferData(gl.ARRAY_BUFFER, this.fillVertexData(mesh, g.anchor, this.unit), gl.STATIC_DRAW);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    this.deletePolygonFlatBuffers(g);
     g.unit = this.unit;
+  }
+
+  private deletePolygonFlatBuffers(g: GpuModel): void {
+    const gl = this.gl;
+    if (g.polyVbo) gl.deleteBuffer(g.polyVbo);
+    if (g.polyIbo) gl.deleteBuffer(g.polyIbo);
+    if (g.polyVao) gl.deleteVertexArray(g.polyVao);
+    g.polyVbo = null;
+    g.polyIbo = null;
+    g.polyVao = null;
+    g.polyUnit = 0;
+  }
+
+  /**
+   * Builds a flat polygon fill VAO lazily for meshes that must show planar polygon faces
+   * (OBJ `s off` or explicit flat display). Each original polygon corner gets that polygon's
+   * Newell normal, so shading stays constant over a concave 22-gon instead of leaking the
+   * internal rasterization triangle normal. Returns false when a mesh is too large to justify
+   * the extra expanded buffer; callers then use the legacy per-triangle flat shader.
+   */
+  private ensurePolygonFlatFill(g: GpuModel, mesh: MeshBuffers): boolean {
+    if (g.polyVao && g.polyUnit === this.unit) return true;
+    const offsets = mesh.polygonOffsets;
+    const verts = mesh.polygonVertices;
+    const cornerCount = verts.length;
+    if (cornerCount === 0 || cornerCount > POLY_FLAT_MAX_CORNERS) return false;
+    const gl = this.gl;
+    const anchor = g.anchor;
+    const inv = 1 / this.unit;
+    const pos = mesh.positions;
+    const colors = mesh.colors;
+    const data = new Float32Array(cornerCount * 12);
+    const normalScratch = makeNormalScratch();
+    for (let f = 0; f + 1 < offsets.length; f++) {
+      const start = offsets[f];
+      const end = offsets[f + 1];
+      const n = end - start;
+      const normal = n >= 3 ? computePolygonNormal(pos, verts, start, n, normalScratch) : normalScratch;
+      const nx = normal.valid ? normal.nx : 0;
+      const ny = normal.valid ? normal.ny : 0;
+      const nz = normal.valid ? normal.nz : 1;
+      for (let i = 0; i < n; i++) {
+        const vi = verts[start + i];
+        const p = vi * 3;
+        const o = (start + i) * 12;
+        storePosition(data, o, (pos[p] - anchor[0]) * inv, (pos[p + 1] - anchor[1]) * inv, (pos[p + 2] - anchor[2]) * inv);
+        data[o + 6] = nx;
+        data[o + 7] = ny;
+        data[o + 8] = nz;
+        data[o + 9] = colors ? colors[p] : 1;
+        data[o + 10] = colors ? colors[p + 1] : 1;
+        data[o + 11] = colors ? colors[p + 2] : 1;
+      }
+    }
+    const triCount = Math.floor(mesh.triangleIndices.length / 3);
+    const indices = new Uint32Array(triCount * 3);
+    for (let t = 0; t < triCount; t++) {
+      const face = mesh.triangleFace[t];
+      const start = offsets[face];
+      const end = offsets[face + 1];
+      for (let k = 0; k < 3; k++) {
+        const vi = mesh.triangleIndices[t * 3 + k];
+        let corner = -1;
+        for (let i = start; i < end; i++) {
+          if (verts[i] === vi) {
+            corner = i;
+            break;
+          }
+        }
+        indices[t * 3 + k] = corner >= 0 ? corner : start;
+      }
+    }
+    const vbo = gl.createBuffer();
+    const ibo = gl.createBuffer();
+    if (!vbo || !ibo) return false;
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
+    this.deletePolygonFlatBuffers(g);
+    g.polyVbo = vbo;
+    g.polyIbo = ibo;
+    g.polyVao = this.createVao(vbo, ibo);
+    g.polyUnit = this.unit;
+    return true;
   }
 
   /** Synchronize GPU resources with the scene. Called at the start of each frame. */
@@ -482,28 +588,33 @@ export class MeshRenderer {
   private ensureEdgeBuffer(g: GpuModel, mesh: MeshBuffers): void {
     if (g.edgeIbo) return;
     const gl = this.gl;
-    const tri = mesh.triangleIndices;
-    const triCount = g.triCount;
-    const edges = new Uint32Array(triCount * 6);
-    for (let t = 0; t < triCount; t++) {
-      const a = tri[t * 3];
-      const b = tri[t * 3 + 1];
-      const c = tri[t * 3 + 2];
-      const o = t * 6;
-      edges[o] = a;
-      edges[o + 1] = b;
-      edges[o + 2] = b;
-      edges[o + 3] = c;
-      edges[o + 4] = c;
-      edges[o + 5] = a;
+    // Draw the ORIGINAL polygon loops. Never expose the internal rasterization diagonals
+    // (which WebGL needs to fill n-gons) as wireframe / overlay / selectable mesh edges.
+    const offsets = mesh.polygonOffsets;
+    const verts = mesh.polygonVertices;
+    const edges = new Uint32Array(verts.length * 2);
+    let o = 0;
+    for (let f = 0; f + 1 < offsets.length; f++) {
+      const start = offsets[f];
+      const end = offsets[f + 1];
+      const n = end - start;
+      if (n < 3) continue;
+      for (let i = 0; i < n; i++) {
+        const a = verts[start + i];
+        const b = verts[start + ((i + 1) % n)];
+        if (a === b) continue;
+        edges[o++] = a;
+        edges[o++] = b;
+      }
     }
     const ibo = gl.createBuffer();
     if (!ibo) throw new Error('无法创建线框索引缓冲区');
     gl.bindVertexArray(g.vaoEdge);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, edges, gl.STATIC_DRAW);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, edges.subarray(0, o), gl.STATIC_DRAW);
     gl.bindVertexArray(null);
     g.edgeIbo = ibo;
+    g.edgeIndexCount = o;
   }
 
   private useTransform(
@@ -784,6 +895,7 @@ export class MeshRenderer {
     const stats: RenderStats = {
       renderMs: 0,
       drawCalls: 0,
+      polygons: 0,
       triangles: 0,
       lines: 0,
       points: 0,
@@ -838,9 +950,24 @@ export class MeshRenderer {
       const wantWire = settings.style === 'wireframe';
       const wantOverlay = settings.wireOverlay && hasFaces;
       let fillDrawn = false;
+      if (hasFaces) stats.polygons += g.polygonCount;
 
       if (hasFaces && !wantWire) {
-        const p = settings.style === 'smooth' ? this.surfaceSmooth : this.surfaceFlat;
+        // An explicit OBJ `s off` means polygon faces are intended to be flat. Keep the
+        // user's smooth display choice for meshes with no such directive (legacy default).
+        let p = settings.style === 'smooth' && mesh.smoothShading ? this.surfaceSmooth : this.surfaceFlat;
+        let fillVao = g.vaoFill;
+        // For polygon meshes in flat shading, use per-polygon normals. The expanded fill is
+        // built lazily and leaves smooth shading for non-`s off` meshes untouched.
+        if (
+          (settings.style === 'flat' || !mesh.smoothShading) &&
+          mesh.stats.polygonsOver3 > 0 &&
+          this.ensurePolygonFlatFill(g, mesh) &&
+          g.polyVao
+        ) {
+          p = this.surfaceSmooth;
+          fillVao = g.polyVao;
+        }
         this.useTransform(p, viewRot, viewRotLo, hi, lo);
         const base = hexToRgb(model.color);
         gl.uniform3f(p.u.uBaseColor, base.r, base.g, base.b);
@@ -851,7 +978,7 @@ export class MeshRenderer {
         } else {
           gl.disable(gl.POLYGON_OFFSET_FILL);
         }
-        gl.bindVertexArray(g.vaoFill);
+        gl.bindVertexArray(fillVao);
         gl.drawElements(gl.TRIANGLES, g.triCount * 3, gl.UNSIGNED_INT, 0);
         gl.disable(gl.POLYGON_OFFSET_FILL);
         stats.drawCalls++;
@@ -877,10 +1004,10 @@ export class MeshRenderer {
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
         gl.bindVertexArray(g.vaoEdge);
-        gl.drawElements(gl.LINES, g.triCount * 6, gl.UNSIGNED_INT, 0);
+        gl.drawElements(gl.LINES, g.edgeIndexCount, gl.UNSIGNED_INT, 0);
         gl.disable(gl.BLEND);
         stats.drawCalls++;
-        stats.lines += g.triCount * 3;
+        stats.lines += g.edgeIndexCount / 2;
       } else if (hasFaces && wantOverlay) {
         this.ensureEdgeBuffer(g, mesh);
         this.useTransform(this.wire, viewRot, viewRotLo, hi, lo);
@@ -888,10 +1015,10 @@ export class MeshRenderer {
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
         gl.bindVertexArray(g.vaoEdge);
-        gl.drawElements(gl.LINES, g.triCount * 6, gl.UNSIGNED_INT, 0);
+        gl.drawElements(gl.LINES, g.edgeIndexCount, gl.UNSIGNED_INT, 0);
         gl.disable(gl.BLEND);
         stats.drawCalls++;
-        stats.lines += g.triCount * 3;
+        stats.lines += g.edgeIndexCount / 2;
       }
 
       if (g.lineIndexCount > 0 && g.vaoLine) {

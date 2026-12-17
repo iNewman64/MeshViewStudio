@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { parseObj } from '../src/geometry/objParser';
 import { buildEdgeTopology } from '../src/geometry/edgeTopology';
 
@@ -7,7 +8,7 @@ function encode(text: string): Uint8Array {
 }
 
 describe('edge topology', () => {
-  it('deduplicates triangulation edges, keeps adjacent polygon faces, and marks polygon boundaries', () => {
+  it('uses original polygon edges only, deduplicates shared edges, and keeps adjacent polygon faces', () => {
     const mesh = parseObj(
       encode(
         [
@@ -27,19 +28,17 @@ describe('edge topology', () => {
     expect(mesh.stats.triangles).toBe(4);
     const topo = buildEdgeTopology(
       mesh.stats.vertices,
-      mesh.triangleIndices,
-      mesh.triangleFace,
       mesh.polygonOffsets,
       mesh.polygonVertices,
     );
     const edgeCount = topo.edgeVerts.length / 2;
-    expect(edgeCount).toBe(9); // 7 polygon boundary edges + 2 triangulation diagonals
+    expect(edgeCount).toBe(7); // 7 polygon boundary edges, no triangulation diagonals
     expect(topo.edgeFaceOffsets.length).toBe(edgeCount + 1);
-    expect([...topo.edgeBoundary].filter((v) => v === 1).length).toBe(7);
-    expect(topo.edgeFaces.length).toBe(10); // 6 open edges × 1 + shared edge × 2 + 2 diagonals × 1
+    expect([...topo.edgeBoundary]).toEqual(Array(edgeCount).fill(1));
+    expect(topo.edgeFaces.length).toBe(8); // 6 open edges × 1 + shared edge × 2
 
     let shared = -1;
-    let diagonal = -1;
+    const diagonals = [[0, 2], [1, 3], [1, 5], [2, 4]];
     for (let e = 0; e < edgeCount; e++) {
       const a = topo.edgeVerts[e * 2];
       const b = topo.edgeVerts[e * 2 + 1];
@@ -49,13 +48,9 @@ describe('edge topology', () => {
         expect(faces).toEqual([0, 1]);
         expect(topo.edgeBoundary[e]).toBe(1);
       }
-      if (topo.edgeBoundary[e] === 0) {
-        diagonal = e;
-        expect(faces.length).toBe(1);
-      }
+      expect(diagonals.some(([x, y]) => a === x && b === y)).toBe(false);
     }
     expect(shared).toBeGreaterThanOrEqual(0);
-    expect(diagonal).toBeGreaterThanOrEqual(0);
     // Every unique edge has at least one adjacent polygon and every face id is valid.
     for (let e = 0; e < edgeCount; e++) {
       const start = topo.edgeFaceOffsets[e];
@@ -69,8 +64,6 @@ describe('edge topology', () => {
     const mesh = parseObj(encode('v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n'));
     const topo = buildEdgeTopology(
       mesh.stats.vertices,
-      mesh.triangleIndices,
-      mesh.triangleFace,
       mesh.polygonOffsets,
       mesh.polygonVertices,
     );
@@ -87,13 +80,26 @@ describe('edge topology', () => {
     const mesh = parseObj(encode('v 0 0 0\nv 1 0 0\n'));
     const topo = buildEdgeTopology(
       mesh.stats.vertices,
-      mesh.triangleIndices,
-      mesh.triangleFace,
       mesh.polygonOffsets,
       mesh.polygonVertices,
     );
     expect(topo.edgeVerts.length).toBe(0);
     expect(topo.edgeFaceOffsets.length).toBe(1);
     expect(topo.edgeFaces.length).toBe(0);
+  });
+
+  it('keeps only the 66 original edges for the 22-gon / quad prism', () => {
+    const mesh = parseObj(new Uint8Array(readFileSync('public/samples/polygon-mesh.obj')));
+    expect(mesh.stats.vertices).toBe(44);
+    expect(mesh.stats.faces).toBe(24);
+    expect(mesh.stats.triangles).toBe(84); // internal WebGL tessellation only
+    expect(mesh.stats.polygonsOver3).toBe(24);
+    expect(mesh.stats.maxFaceVertices).toBe(22);
+    expect(mesh.polygonVertices.length).toBe(132);
+    const topo = buildEdgeTopology(mesh.stats.vertices, mesh.polygonOffsets, mesh.polygonVertices);
+    expect(topo.edgeVerts.length / 2).toBe(66);
+    expect([...topo.edgeBoundary].every((v) => v === 1)).toBe(true);
+    expect(topo.edgeFaces.length).toBe(132);
+    expect(topo.edgeFaceOffsets.length).toBe(67);
   });
 });

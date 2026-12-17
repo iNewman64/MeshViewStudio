@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { parseObj } from '../src/geometry/objParser';
 import { formatCoordinate } from '../src/geometry/format';
 
@@ -41,6 +42,31 @@ describe('OBJ parser', () => {
     expect(mesh.radius).toBeCloseTo(Math.SQRT1_2, 12);
     expect([...mesh.vertexNormals.slice(0, 3)]).toEqual([0, 0, 1]);
     expect([...mesh.triangleIndices]).toEqual([0, 1, 2, 0, 2, 3]);
+  });
+
+  it('keeps original polygon loops and honours an explicit s off for the 22-gon prism', () => {
+    const mesh = parseObj(new Uint8Array(readFileSync('public/samples/polygon-mesh.obj')));
+    expect(mesh.stats.vertices).toBe(44);
+    expect(mesh.stats.faces).toBe(24);
+    expect(mesh.stats.polygonsOver3).toBe(24);
+    expect(mesh.stats.maxFaceVertices).toBe(22);
+    expect(mesh.polygonOffsets.length).toBe(25);
+    expect(mesh.polygonVertices.length).toBe(132);
+    expect(mesh.stats.smoothShading).toBe(false);
+    expect(mesh.smoothShading).toBe(false);
+    // The loops stay intact as the authoritative polygon topology; triangle arrays are
+    // only the internal rasterization tessellation used by the WebGL renderer.
+    expect([...mesh.polygonVertices.slice(0, 22)]).toEqual([
+      14, 21, 19, 12, 4, 2, 0, 1, 3, 5, 11, 6, 7, 8, 10, 16, 17, 20, 18, 15, 9, 13,
+    ]);
+    expect(mesh.stats.triangles).toBe(84);
+  });
+
+  it('defaults to the legacy smooth setting until an s directive turns smoothing off', () => {
+    const plain = parse('v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n');
+    expect(plain.smoothShading).toBe(true);
+    expect(parse('s 1\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\ns off\n').smoothShading).toBe(false);
+    expect(parse('s off\ns 2\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n').smoothShading).toBe(true);
   });
 
   it('supports negative indices, n-gons, vt/vn refs, CRLF, BOM and line continuation', () => {

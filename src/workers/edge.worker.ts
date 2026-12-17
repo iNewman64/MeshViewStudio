@@ -5,8 +5,6 @@ interface EdgeBuildRequest {
   type: 'build';
   requestId: number;
   vertexCount: number;
-  triangleIndices: Uint32Array;
-  triangleFace: Uint32Array;
   polygonOffsets: Uint32Array;
   polygonVertices: Uint32Array;
 }
@@ -20,8 +18,6 @@ ctx.onmessage = (event: MessageEvent<EdgeBuildRequest>) => {
     const started = performance.now();
     const data = buildEdgeTopology(
       msg.vertexCount,
-      msg.triangleIndices,
-      msg.triangleFace,
       msg.polygonOffsets,
       msg.polygonVertices,
     );

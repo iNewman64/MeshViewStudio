@@ -221,7 +221,7 @@ try {
   await page.locator('.tool-mode[data-style="wireframe"]').click();
   await page.waitForTimeout(450);
   state = await page.evaluate(() => window.__meshview.getState());
-  check('线框样式绘制边', state.style === 'wireframe' && state.lastStats.lines === 14336 * 3 && state.lastStats.triangles === 14336, JSON.stringify(state.lastStats));
+  check('线框样式绘制四边形边界（不含内部三角剖分对角线）', state.style === 'wireframe' && state.lastStats.lines === 7168 * 4 && state.lastStats.triangles === 14336, JSON.stringify(state.lastStats));
   await page.screenshot({ path: path.join(TEST_RESULTS, 'e2e', '02-wireframe.png') });
   await page.locator('.tool-mode[data-style="smooth"]').click();
   await page.locator('#btn-overlay').click();
@@ -285,8 +285,8 @@ try {
   state = await page.evaluate(() => window.__meshview.getState());
   const mixedId = state.models[0]?.id;
   check('混合模型载入', state.models.length === 1 && state.models[0].name === 'mixed-primitives.obj' && state.models[0].vertices === 12, JSON.stringify(state.models));
-  const stats = await page.evaluate(() => ['stat-v', 'stat-tri', 'stat-face', 'stat-lines', 'stat-points', 'stat-mat'].map((id) => document.getElementById(id).textContent));
-  check('混合图元统计', JSON.stringify(stats.slice(0, 5)) === JSON.stringify(['12', '6', '1', '6', '12']), JSON.stringify(stats));
+  const stats = await page.evaluate(() => ['stat-v', 'stat-max-edges', 'stat-face', 'stat-lines', 'stat-points', 'stat-mat'].map((id) => document.getElementById(id).textContent));
+  check('混合图元统计（顶点 / 最大边数 / 多边形 / 线段 / 点元）', JSON.stringify(stats.slice(0, 5)) === JSON.stringify(['12', '8', '1', '6', '12']), JSON.stringify(stats));
   const treeText = await page.locator('#file-tree').innerText();
   check('混合模型只显示文件名和类型', treeText.trim() === 'mixed-primitives.obj\n多边形网格 / 线段 / 点云', treeText);
 
@@ -573,7 +573,7 @@ try {
     await page.waitForFunction(() => window.__meshview.getState().locked?.kind === 'edge');
     await page.waitForTimeout(160);
     const edgePanel = await page.locator('.pick-card').innerText();
-    check('边界拾取面板显示类型与邻接面片摘要', edgePanel.includes('网格边') && edgePanel.includes('面片边界') && edgePanel.includes('2 个邻接面片') && edgePanel.includes('面 #') && edgePanel.includes('邻接'), edgePanel.slice(0, 500));
+  check('边界拾取面板显示类型与邻接面片摘要', edgePanel.includes('网格边') && edgePanel.includes('多边形边界边') && edgePanel.includes('2 个邻接面片') && edgePanel.includes('面 #') && edgePanel.includes('邻接'), edgePanel.slice(0, 500));
     await page.locator('#pick-vertex-details summary').click();
     await page.waitForTimeout(140);
     check('邻接面片详情列出两个面（法向 / 面积 / 质心）', (await page.locator('#pick-vertices .edge-face-line').count()) === 2 && (await page.locator('#pick-vertices').innerText()).includes('法向') && (await page.locator('#pick-vertices').innerText()).includes('面积') && (await page.locator('#pick-vertices').innerText()).includes('质心'));
@@ -581,14 +581,12 @@ try {
     await page.locator('#btn-unlock').click();
     await page.waitForTimeout(120);
   }
-  let diagonalTarget = null;
-  for (let ly = 140; ly <= 640 && !diagonalTarget; ly += 8) {
-    for (let lx = 160; lx <= 700 && !diagonalTarget; lx += 8) {
-      const info = await pickAtLocal(page, lx, ly);
-      if (info && info.kind === 'edge' && info.boundary === false) diagonalTarget = info;
-    }
-  }
-  check('四边形内三角剖分对角线可拾取且只归属一个原面片', Boolean(diagonalTarget) && diagonalTarget.adjacentFaces.length === 1 && diagonalTarget.boundary === false, JSON.stringify(diagonalTarget).slice(0, 220));
+  const quadTopology = await page.evaluate(() => window.__meshview.getState().edgeTopologies[0]);
+  check(
+    '四边形网格边索引仅包含原始面片边界，三角剖分对角线不可拾取',
+    Boolean(quadTopology) && quadTopology.edges === 14336 && quadTopology.boundaryEdges === quadTopology.edges && quadTopology.incidences === 28672,
+    JSON.stringify(quadTopology),
+  );
   await page.close();
 
   // ── 9. Extreme-zoom regression: guard + pivot-aware clip planes ───────────
@@ -1605,7 +1603,160 @@ try {
   check('输入框聚焦时 Esc 仍可取消取色并保留原背景', bgAfterEsc === '#f0e6d2', bgAfterEsc);
   await page.close();
 
-  // ── 16. File tree: full-name hover tooltip and clipping ──────────────────
+  // ── 16. Polygon mesh: original polygon loops, no triangulation diagonals ───
+  section('多边形网格：按原始多边形显示，不三角化');
+  page = await freshPage(context);
+  await page.setInputFiles('#file-input', path.join(SAMPLES, 'polygon-mesh.obj'));
+  await waitForModelLoaded(page);
+  await waitForBvhReady(page);
+  await page.waitForFunction(() => window.__meshview.getState().edgeTopologies[0] !== null, null, { timeout: 30000 });
+  await page.waitForTimeout(220);
+  const polygonState = await page.evaluate(() => window.__meshview.getState());
+  const polygonModel = polygonState.models[0];
+  check(
+    '22 边形端面 + 22 个四边形的网格按原始拓扑载入',
+    polygonState.models.length === 1 &&
+      polygonModel.vertices === 44 &&
+      polygonModel.faces === 24 &&
+      polygonModel.polygonsOver3 === 24 &&
+      polygonModel.maxFaceVertices === 22 &&
+      polygonModel.smoothShading === false,
+    JSON.stringify(polygonModel),
+  );
+  const polygonText = await page.evaluate(() => ({
+    stats: [...document.querySelectorAll('.stat-strip > div')].map((el) => (el.innerText || '').replace(/\s+/g, ' ').trim()),
+    status: document.getElementById('status-scene').textContent,
+    toast: document.getElementById('toast-stack').innerText,
+    treeSub: document.querySelector('.tree-model .model-sub')?.textContent ?? '',
+    hasTriangleStat: Boolean(document.getElementById('stat-tri')),
+    triangleWords: document.body.innerText.match(/三角(?:面|片|网格|形|剖分|化)/g) ?? [],
+  }));
+  check(
+    '检查器显示顶点 / 多边形 / 最大边数，不再显示三角面',
+    polygonText.stats.includes('44 顶点') &&
+      polygonText.stats.includes('24 多边形') &&
+      polygonText.stats.includes('22 最大边数') &&
+      !polygonText.hasTriangleStat &&
+      polygonText.triangleWords.length === 0,
+    JSON.stringify(polygonText),
+  );
+  check(
+    '载入提示、状态栏与文件树按原始多边形计数',
+    polygonText.status.includes('24 多边形') && polygonText.toast.includes('24 个多边形') && polygonText.treeSub === '多边形网格',
+    JSON.stringify(polygonText),
+  );
+  check(
+    '边索引只含 66 条原始多边形边与 132 条邻接关系（无三角剖分对角线）',
+    JSON.stringify(polygonState.edgeTopologies[0]) === JSON.stringify({ edges: 66, boundaryEdges: 66, incidences: 132 }),
+    JSON.stringify(polygonState.edgeTopologies[0]),
+  );
+  await page.locator('.tool-mode[data-style="wireframe"]').click();
+  await page.waitForTimeout(280);
+  const polygonWire = await page.evaluate(() => {
+    const s = window.__meshview.getState();
+    return { style: s.style, polygons: s.lastStats.polygons, lines: s.lastStats.lines };
+  });
+  check(
+    '线框仅绘制 132 条多边形面边（不是 84 三角片 × 3 = 252 条剖分边）',
+    polygonWire.style === 'wireframe' && polygonWire.polygons === 24 && polygonWire.lines === 132,
+    JSON.stringify(polygonWire),
+  );
+  await page.screenshot({ path: path.join(TEST_RESULTS, 'e2e', '22-polygon-wireframe.png') });
+  await page.locator('.tool-mode[data-style="smooth"]').click();
+  await page.locator('#btn-overlay').click();
+  await page.waitForTimeout(260);
+  const polygonOverlay = await page.evaluate(() => {
+    const s = window.__meshview.getState();
+    return { style: s.style, overlay: s.wireOverlay, polygons: s.lastStats.polygons, lines: s.lastStats.lines };
+  });
+  check(
+    '光滑模式的叠加线框同样只绘制原始多边形边界（s off 使面片保持平面着色）',
+    polygonOverlay.style === 'smooth' && polygonOverlay.overlay && polygonOverlay.polygons === 24 && polygonOverlay.lines === 132,
+    JSON.stringify(polygonOverlay),
+  );
+  await page.screenshot({ path: path.join(TEST_RESULTS, 'e2e', '23-polygon-overlay.png') });
+  await page.locator('#btn-overlay').click();
+  await page.waitForTimeout(120);
+
+  await page.locator('#pick-modes button[data-pick="face"]').click();
+  await page.waitForTimeout(150);
+  const polygonBox = await page.locator('#viewport').boundingBox();
+  let polygonCap = null;
+  outerPolygonCap: for (let ly = 70; ly <= 480 && !polygonCap; ly += 16) {
+    for (let lx = 100; lx <= 760 && !polygonCap; lx += 16) {
+      const info = await pickAtLocal(page, lx, ly);
+      if (info && info.kind === 'face' && info.polygonSize === 22) polygonCap = { lx, ly, info };
+    }
+  }
+  check(
+    '面拾取命中 22 边形端面，并保留 22 个原始顶点索引',
+    Boolean(polygonCap) && polygonCap.info.faceIndex === 0 && polygonCap.info.vertexIndices.length === 22,
+    JSON.stringify(polygonCap?.info).slice(0, 260),
+  );
+  if (polygonCap) {
+    await page.mouse.move(polygonBox.x + polygonCap.lx, polygonBox.y + polygonCap.ly);
+    await page.waitForFunction(() => window.__meshview.getState().hover?.kind === 'face');
+    await page.mouse.click(polygonBox.x + polygonCap.lx, polygonBox.y + polygonCap.ly);
+    await page.waitForFunction(() => window.__meshview.getState().locked?.kind === 'face');
+    await page.waitForTimeout(160);
+    const capPanel = await page.locator('.pick-card').innerText();
+    check(
+      '22 边形拾取面板按多边形拓扑显示，不含三角片编号 / 重心坐标',
+      capPanel.includes('面片 #1') && capPanel.includes('22 边形') && !/三角片|重心坐标|三角剖分/.test(capPanel),
+      capPanel.slice(0, 500),
+    );
+    await page.locator('#pick-vertex-details summary').click();
+    await page.waitForTimeout(120);
+    check(
+      '22 边形面顶点明细保留全部 22 个原始顶点',
+      (await page.locator('#pick-vertices-summary').textContent()).includes('22') && (await page.locator('#pick-vertices .vertex-line').count()) === 22,
+      String(await page.locator('#pick-vertices .vertex-line').count()),
+    );
+    await page.locator('#btn-copy-detail').click();
+    await page.waitForTimeout(180);
+    const capClipboard = (await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n');
+    check(
+      '复制的面拾取详情含 22 边形顶点，不含三角剖分 / 重心坐标字段',
+      capClipboard.includes('多边形边数: 22') &&
+        capClipboard.includes('面顶点:') &&
+        !/三角片|重心坐标|三角剖分/.test(capClipboard),
+      capClipboard.slice(0, 320),
+    );
+    await page.locator('#btn-unlock').click();
+    await page.waitForTimeout(120);
+  }
+
+  await page.locator('#pick-modes button[data-pick="line"]').click();
+  await page.waitForTimeout(180);
+  let polygonEdge = null;
+  outerPolygonEdge: for (let ly = 80; ly <= 720 && !polygonEdge; ly += 12) {
+    for (let lx = 80; lx <= 780 && !polygonEdge; lx += 12) {
+      const info = await pickAtLocal(page, lx, ly);
+      if (info && info.kind === 'edge') polygonEdge = { lx, ly, info };
+    }
+  }
+  check(
+    '网格边拾取只命中原始多边形边界（邻接两个原始面片）',
+    Boolean(polygonEdge) &&
+      polygonEdge.info.boundary === true &&
+      polygonEdge.info.adjacentFaces.length === 2 &&
+      polygonEdge.info.adjacentFaces.every((f) => f.polygonSize === 4 || f.polygonSize === 22),
+    JSON.stringify(polygonEdge?.info).slice(0, 320),
+  );
+  if (polygonEdge) {
+    await page.mouse.move(polygonBox.x + polygonEdge.lx, polygonBox.y + polygonEdge.ly);
+    await page.waitForFunction(() => window.__meshview.getState().hover?.kind === 'edge');
+    await page.waitForTimeout(120);
+    const polygonEdgePanel = await page.locator('#pick-sub').innerText();
+    check(
+      '边信息面板显示“多边形边界边”，不暴露剖分对角线',
+      polygonEdgePanel.includes('多边形边界边') && !/剖分对角线|三角片|三角剖分/.test(polygonEdgePanel),
+      polygonEdgePanel.slice(0, 300),
+    );
+  }
+  await page.close();
+
+  // ── 17. File tree: full-name hover tooltip and clipping ──────────────────
   section('文件树：完整文件名提示与文字不越界');
   page = await freshPage(context);
   const longFileName = 'very-long-网格模型文件名-for-overflow-test-一二三四五六七八九十.obj';

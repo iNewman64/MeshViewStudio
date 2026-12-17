@@ -1,5 +1,11 @@
 # MeshView Studio 架构说明
 
+## 0.6.2 原始多边形显示（不暴露三角剖分）
+
+多边形拓扑以 `polygonOffsets / polygonVertices` 为权威；`triangleIndices / triangleFace` 只用于 WebGL 三角图元填充、BVH 求交等内部光栅化流程。v0.6.2 起，线框 / 叠加线框的边索引、边拾取拓扑、检查器统计、面 / 边拾取面板和复制文本都以原始多边形为准，不再出现三角片编号、重心坐标、三角剖分对角线或“三角面”主统计。以 `public/samples/polygon-mesh.obj`（由用户提供的 `D:\清理网格.obj` 原样复制）为例：44 个顶点、24 个原始面（2 个 22 边形端面 + 22 个四边形）、132 条多边形边（66 条唯一边），线框仅绘制 132 条边而非 252 条三角化边。
+
+`s off` 作为模型级平滑开关被解析：`smoothShading=false` 时“光滑”样式也把原始多边形当作平面片显示；`flat` 样式对多边形网格使用按原始面角点展开的 Newell 法向填充 VAO（最多 4,000,000 个角点，超过则回退到逐三角片导数法向），使 22 边形端面法向一致、不泄漏内部三角片的明暗分界。它只在 `s off` 或 `flat` 样式按需构建。
+
 ## 0.6.1 网格审核与视口交互
 
 C++17 网格组件通过 `native/PublicAPI/MeshAudit.h` 暴露原生接口。CMake 构建静态库，应用通过轻量 WebAssembly 适配层调用同一套算法。审核 Worker 返回检查项、原始顶点索引、拓扑错误和水密性判断。详见[审核说明](AUDIT.md)。
@@ -74,7 +80,7 @@ flowchart LR
 | UI 辅助 | `src/ui/{icons,hero,menus}.ts` | 图标；欢迎页二十面体与轴 gizmo；菜单模型 / 动态启用态 / 控制器 |
 | 样式 | `src/styles.css` | 标题栏 / 菜单 / 工具栏 / 三栏工作台 / 视口覆盖层 / 检查器 / 状态栏 / 响应式 / 浅色背景 |
 | 桌面壳 | `electron/main.cjs`、`electron/preload.cjs` | 多窗口、`app://` 静态协议、IPC、文件读取 / 对话框、安全策略 |
-| 边拓扑 | `src/geometry/edgeTopology.ts`、`src/workers/edge.worker.ts` | 唯一三角边去重、原多边形面片邻接 CSR、边界标记（v0.2） |
+| 边拓扑 | `src/geometry/edgeTopology.ts`、`src/workers/edge.worker.ts` | 原始多边形面环的唯一无向边表、相邻原多边形面片邻接 CSR；不含三角剖分对角线（v0.6.2） |
 
 ## 4. OBJ 解析
 
@@ -97,22 +103,24 @@ flowchart LR
 
 - `positions: Float64Array`（3 × V）
 - `polygonOffsets: Uint32Array`（F + 1）、`polygonVertices: Uint32Array`（原始多边形角点）
-- `triangleIndices: Uint32Array`（3 × T）、`triangleFace: Uint32Array`（T → 原多边形）
+- `triangleIndices: Uint32Array`（3 × T）、`triangleFace: Uint32Array`（T → 原多边形）。这两者只是内部三角光栅化 / BVH 求交数据，不是面向用户的网格结构
 - `vertexNormals: Float32Array`（面积加权的归一化顶点法向）
 - `colors: Float32Array | null`（OBJ 顶点色）
 - `lineSegments: Uint32Array`（2 × S）、`points: Uint32Array`（顶点池索引）
 - `vertexUsed: Uint8Array`（顶点 / 线 / 点拾取与显示过滤）
-- `bounds`, `center`, `radius`, `stats`（统计、对象、材质名、警告、耗时）
+- `smoothShading: boolean`（解析 `s off` / `s 0` 得到的模型级平滑开关；无 `s` 指令保持历史默认的 smooth）
+- `bounds`, `center`, `radius`, `stats`（含 `polygonsOver3`、`maxFaceVertices`、`smoothShading` 等）
 
-**多边形与三角化并存**：渲染、显示和拾取的面信息以 `triangleFace` 回映原多边形；`pick` 的 `polygonSize / vertexIndices / faceNormal / area / centroid` 均来自原始多边形，而不是三角片局部。
+**原始多边形是权威结构**：`polygonOffsets / polygonVertices` 保存完整的原始面环；渲染、显示、线框、统计与拾取的面 / 边信息都以原始多边形为准。`triangleFace` 仅把内部求交 / 光栅化三角片映射回原多边形。`pick` 的 `polygonSize / vertexIndices / faceNormal / area / centroid` 均来自原始多边形，而不是三角片局部。
 
-### 4.3 三角化
+### 4.3 内部光栅化三角化（不对外暴露）
 
 - 3 边：直接写入一个三角片。
 - 4–256 边：将多边形按 Newell 主法向投影到主导平面，去掉连续重复角点，然后做耳切（带方向符号与包含测试）。严格耳全部失败时逐个裁剪，保证终止；退化法向则回退扇形。
 - >256 边：直接回退扇形（避免 O(n²) 的不可控耗时）。
 - 每个有效多边形的 Newell 法向 / 面积也会按面积权重累加到所有角点的顶点法向，供光滑样式使用。
-- `obj.stats.polygonsOver3 / maxFaceVertices` 记录 n 边形统计，在 UI 中不可见但供诊断 / 后续模块使用。
+- `obj.stats.polygonsOver3 / maxFaceVertices` 记录 n 边形统计：v0.6.2 起检查器直接显示「多边形」与「最大边数」，状态栏 / toast / 树标签按面数计数，不再显示三角片数。
+- v0.6.2 起，三角化结果仅用于 WebGL 的 `TRIANGLES` 填充与 BVH 面求交；线框 / 叠加边缓冲、边拾取、面 / 边拾取详情均从原始多边形环生成，不显示或暴露三角剖分对角线、三角片编号、重心坐标。`s off` / `s 0`（以及 `s on` / 数字平滑组）会被读取为模型级 `smoothShading`，用于平面多边形着色。
 
 ### 4.4 空文件与推断点云
 
@@ -240,9 +248,9 @@ far    = D + max(fitPad, 12 * D)
 1. `viewport`；清除深度；`drawBackground()` 全屏三角形渐变（中心、中间、边缘三色 + 1/255 级抖动防色带）。
 2. 可选参考网格（`GRID_VS/FS`，自适应间距、X / Y 轴着色、周边淡出；深度测试写入关闭）。
 3. 各可见模型：
-   - `flat`：`FLAT_VS/FS`；片元 `normalize(cross(dFdx(vViewPos), dFdy(vViewPos)))`，朝相机定向后双面着色；若叠加线框则启用 `POLYGON_OFFSET_FILL (1,1)` 把面推后。
-   - `wireframe`：`DEPTH_VS/FS` 颜色掩码关闭 + polygon offset 写深度；`WIRE_VS/FS` 绘制边（边索引 IBO 首次按需生成，6 × T 个 Uint32）。
-   - `smooth`：`SMOOTH_VS/FS`；`vNormal = uViewRotHi * aNormal` 后片元归一化、双面定向；高光指数 52。
+   - `flat`：多边形网格（`polygonsOver3 > 0`）优先使用按原始面角点展开的填充 VAO（每个角点的法向是该原始多边形的 Newell 法向，走光滑着色程序的常量法向光照），不再把内部三角片的明暗分界显示出来；超大网格（>4,000,000 角点）或三角网格回退到 `FLAT_VS/FS` 的片元 `normalize(cross(dFdx(vViewPos), dFdy(vViewPos)))`，朝相机定向后双面着色。若叠加线框则启用 `POLYGON_OFFSET_FILL (1,1)` 把面推后。
+   - `wireframe`：`DEPTH_VS/FS` 颜色掩码关闭 + polygon offset 写深度；`WIRE_VS/FS` 只绘制原始多边形边（边索引 IBO 首次按需由 `polygonOffsets / polygonVertices` 生成，2 × Σn 个 Uint32，Σn 为原始面角点总数）。`stats.lines` 计原始多边形边段数（共享边按两个面的环各计一次）。
+   - `smooth`：`SMOOTH_VS/FS`；`vNormal = uViewRotHi * aNormal` 后片元归一化、双面定向；高光指数 52。若网格显式 `s off`（`smoothShading=false`），改用原始多边形面法向的展开填充，保持平面多边形观感。
    - 独立线段：暖橙色 `WIRE` 线；独立点：`POINT_VS/FS` 圆形抗锯齿点精灵（有三角面时在裁剪空间 z 方向做小量 bias，保证表面上点元不被共面深度遮掉）。
    - 线 / 点绘制开启 alpha 混合；线框与网格使用 MSAA 默认抗锯齿（上下文 `antialias: true`）。
 4. 审核面、边、点和锁定轮廓都保留深度测试。高亮边与轮廓使用 `STROKE` 程序。
@@ -259,7 +267,7 @@ far    = D + max(fitPad, 12 * D)
 
 ### 7.2 线框边索引
 
-首次切到线框或开启叠加时，`ensureEdgeBuffer()` 每个三角片生成 3 条边（6 个索引）并上传；百万三角面约 6 M 索引（24 MB）。构建完成后同一模型的后续线框帧不再重建。基准中首切约 25 ms，这是唯一的预热开销，不进入持续旋转帧循环；后续版本可在 Worker 中随解析异步生成以进一步隐藏。
+首次切到线框或开启叠加时，`ensureEdgeBuffer()` 遍历 `polygonOffsets / polygonVertices` 的原始面环，为每个面生成 n 条边（2 × Σn 个索引）并上传。以四边形网格为例：不再生成每个三角片 3 条边，而是只生成 4 条原始边；22 边形端面只生成 22 条边，绝无内部耳切对角线。构建完成后同一模型的后续线框帧不再重建；边缓冲大小按原始面角点总数线性增长，低矩形网格线框索引约减半。`flat` 与 `s off` 的逐面法向展开填充 VAO 也按需构建并随 `unit` 变化 / 模型删除释放。
 
 ## 8. 相机与交互
 
@@ -329,7 +337,7 @@ far    = D + max(fitPad, 12 * D)
 
 - 相机 `viewRotationParts` 矩阵 × 向量等于与 basis 的点积；`rayFromScreen` 原点在所有像素一致；`project` 与 `rayFromScreen` 互为逆；`zoomTowardPoint` 保持屏幕坐标不变。
 - E2E 在 1e-8 薄片上先验证俯视读 `z=1e-8`，再以内部像素为锚点连续 45 次滚轮（每档中途读光标处 `gl.readPixels` 与相机距离，镜头缩至 <1e-5 世界单位），断言无背景穿透、读数一直为上层，随后翻转到下方读 `z=0`。
-- E2E 的 137 项检查（v0.5.0）覆盖界面、菜单、文件树、IO 反馈以及背面明暗、网格边拾取、极限缩放回归、视图分割、多窗口独立场景、中键双击适应视图、正交投影、工作区 / 工程树、按视口独立显示、v0.4.1 的点击选择 / 显隐位姿与 v0.5.0 的文案 / 文件树 / 自定义 RGB / 右键解锁回归。
+- E2E 的 149 项检查（v0.6.2）覆盖界面、菜单、文件树、IO 反馈、背面明暗、网格边拾取、极限缩放回归、视图分割、多窗口独立场景、中键双击适应视图、正交投影、工作区 / 工程树、按视口独立显示、点击选择 / 显隐位姿、文案 / 文件树 / 自定义 RGB / 右键解锁，以及 v0.6.2 的 22 边形原始面显示、无剖分对角线、逐多边形边索引、`s off` 逐面着色、面 / 边拾取与复制详情回归。
 
 ## 13. 扩展路线图
 
@@ -380,14 +388,14 @@ far    = D + max(fitPad, 12 * D)
 
 ### 16.3 网格边索引与拾取
 
-`edgeTopology.ts` 从三角化边建立唯一无向边表：
+`edgeTopology.ts` 从**原始多边形面环**建立唯一无向边表（v0.6.2 起；不再使用三角化边）：
 
 - 键 `minVertex * vertexCount + maxVertex` → edgeId（要求 V < 9000 万，避免超过安全整数）。
-- 邻接表用 `(face, next)` 链表去重后压成 CSR：`edgeFaceOffsets[E+1]`、`edgeFaces`。相邻三角片若来自同一原 OBJ 多边形（例如四边形的对角线）只记一个原面片。因此三角形流形边有 2 个邻接原面片；四边形对角线 1 个；开放边界 1 个；非流形边 >2 个。
-- 遍历原多边形角点，把属于原多边形边界的边标 `edgeBoundary=1`，其余（耳切对角线）为 0。
+- 只遍历每个原始多边形的相邻角点对，加入无向边；共享边只保留一个 edgeId，`(face, next)` 链表按原多边形面索引去重后压成 CSR：`edgeFaceOffsets[E+1]`、`edgeFaces`。因此流形网格边有 2 个邻接原面片，开放边界 1 个，非流形边 >2 个；不存在三角剖分对角线（权重 1 的单邻接边）。
+- 所有保存的边都是原始多边形边界，`edgeBoundary` 保留字段兼容性并恒为 1。`polygon-mesh.obj` 的 2 个 22 边形 + 22 个四边形得到 66 条唯一边、132 条面-边邻接。
 - 整个构建在 `edge.worker.ts` 中并行执行；1,002,528 三角面模型的边邻接索引在首帧后与 BVH 并行完成，到两者都就绪的实测墙钟约 1.0 s。
 
-`ScenePicker.meshEdgePick` 用 `ScreenEdgeIndex`：投影每条唯一边，Liang–Barsky 裁到视口边缘，2D DDA 插入 32 px 网格；查询只检查光标附近的桶，按屏幕距离排序候选。对每个候选求三维最近点，使用模型 BVH 做遮挡测试（和顶点拾取相同的容差），通过后由 CSR 邻接表生成 `adjacentFaces`（面索引、边数、Newell 法向、质心、面积）。同一次拾取还会比较独立线段，返回屏幕距离最近者；`PickResult.pending` 在边邻接仍构建时提示。`line` 模式报告 `EdgePick { kind:'edge', edgeIndex, endpoints, boundary, adjacentFaces }`；UI 的 `.edge-face-line` 展示每个邻接面；`detailLines()` 复制文本也包含邻接面。`SelectionOverlay` 新增 `kind:'edge'`（vertexA/B），高亮动态 VBO 用两个顶点画边界。边拓扑就绪后会清空每个 picker 的屏幕桶，因为 CPU 索引与模型索引名称独立。
+`ScenePicker.meshEdgePick` 用 `ScreenEdgeIndex`：投影每条唯一边，Liang–Barsky 裁到视口边缘，2D DDA 插入 32 px 网格；查询只检查光标附近的桶，按屏幕距离排序候选。对每个候选求三维最近点，使用模型 BVH 做遮挡测试（和顶点拾取相同的容差），通过后由 CSR 邻接表生成 `adjacentFaces`（面索引、边数、Newell 法向、质心、面积）。同一次拾取还会比较独立线段，返回屏幕距离最近者；`PickResult.pending` 在边邻接仍构建时提示。`line` 模式报告 `EdgePick { kind:'edge', edgeIndex, endpoints, boundary, adjacentFaces }`（`boundary` 恒为 true；面板与复制文本只写「多边形边界边」）；UI 的 `.edge-face-line` 展示每个邻接面。`SelectionOverlay` 新增 `kind:'edge'`（vertexA/B），高亮动态 VBO 用两个顶点画边界。边拓扑就绪后会清空每个 picker 的屏幕桶，因为 CPU 索引与模型索引名称独立。
 
 ### 16.4 多视口下的输入与状态
 

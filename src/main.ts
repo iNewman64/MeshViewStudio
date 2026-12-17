@@ -307,7 +307,11 @@ function shortKind(info: PickedInfo): string {
 }
 
 function meshSummary(stats: MeshBuffers['stats']): string {
-  if (stats.triangles > 0) return `${formatCount(stats.triangles)} 三角面`;
+  if (stats.faces > 0) {
+    return stats.polygonsOver3 > 0
+      ? `${formatCount(stats.faces)} 个多边形`
+      : `${formatCount(stats.faces)} 个三角面`;
+  }
   if (stats.lineSegments > 0) return `${formatCount(stats.lineSegments)} 线段`;
   if (stats.points > 0) return `${formatCount(stats.points)} 点元`;
   return '空几何';
@@ -526,6 +530,10 @@ class MeshViewApp {
           id: m.id,
           name: m.name,
           triangles: m.mesh.stats.triangles,
+          faces: m.mesh.stats.faces,
+          polygonsOver3: m.mesh.stats.polygonsOver3,
+          maxFaceVertices: m.mesh.stats.maxFaceVertices,
+          smoothShading: m.mesh.smoothShading,
           vertices: m.mesh.stats.vertices,
           loadMs: m.loadMs,
           parseMs: m.mesh.stats.parseMs,
@@ -548,6 +556,17 @@ class MeshViewApp {
         paneCount: this.panes.length,
         bvhBuilding: this.bvhBuilding.size,
         edgeBuilding: this.edgeWorkers.size,
+        edgeTopologies: this.state.models.map((m) => {
+          const topology = this.edgeData.get(m.id);
+          if (!topology) return null;
+          let boundaryEdges = 0;
+          for (const boundary of topology.edgeBoundary) boundaryEdges += boundary;
+          return {
+            edges: topology.edgeVerts.length / 2,
+            boundaryEdges,
+            incidences: topology.edgeFaces.length,
+          };
+        }),
         projectName: this.state.projectName,
         workspaceTreeOpen: this.state.workspaceTreeOpen,
         projectTreeOpen: this.state.projectTreeOpen,
@@ -566,7 +585,8 @@ class MeshViewApp {
         })),
         paneStats: this.panes.map((pane) =>
           pane.lastStats
-            ? {
+              ? {
+                polygons: pane.lastStats.polygons,
                 triangles: pane.lastStats.triangles,
                 lines: pane.lastStats.lines,
                 points: pane.lastStats.points,
@@ -1780,10 +1800,6 @@ class MeshViewApp {
     if (key !== this.lastDetailsKey) {
       $('pick-sub').innerHTML = pickProperties(info, digits);
     }
-    if (info.kind === 'face') {
-      $('pick-barycentric').textContent = info.barycentric.map(v => v.toFixed(4)).join('  ');
-    }
-
     const details = $<HTMLDetailsElement>('pick-vertex-details');
     if (info.kind === 'face') {
       details.hidden = false;
@@ -1852,7 +1868,7 @@ class MeshViewApp {
     const digits = this.state.digits;
     if (!model) {
       for (const [id, value] of [
-        ['stat-v', '—'], ['stat-tri', '—'], ['stat-face', '—'], ['stat-lines', '—'], ['stat-points', '—'], ['stat-mat', '—'],
+        ['stat-v', '—'], ['stat-face', '—'], ['stat-max-edges', '—'], ['stat-lines', '—'], ['stat-points', '—'], ['stat-mat', '—'],
         ['bbox-min', '—'], ['bbox-max', '—'], ['bbox-size', '—'],
       ] as [string, string][]) {
         $(id).textContent = value;
@@ -1870,8 +1886,8 @@ class MeshViewApp {
     $('model-name-small').textContent = model.name;
     $('model-name-small').title = model.path;
     $('stat-v').textContent = formatCount(stats.vertices);
-    $('stat-tri').textContent = formatCount(stats.triangles);
     $('stat-face').textContent = formatCount(stats.faces);
+    $('stat-max-edges').textContent = stats.maxFaceVertices > 0 ? formatCount(stats.maxFaceVertices) : '—';
     $('stat-lines').textContent = formatCount(stats.lineSegments);
     $('stat-points').textContent = formatCount(stats.points);
     $('stat-mat').textContent = formatCount(stats.materials.length);
@@ -2015,7 +2031,8 @@ class MeshViewApp {
       text.textContent = `正在载入 ${loading.name} · ${Math.round(loading.progress * 100)}%`;
       return;
     }
-    const totalTris = this.state.models.reduce((n, m) => n + m.mesh.stats.triangles, 0);
+    const totalFaces = this.state.models.reduce((n, m) => n + m.mesh.stats.faces, 0);
+    const polygonMesh = this.state.models.some((m) => m.mesh.stats.polygonsOver3 > 0);
     if (this.state.models.length === 0) {
       dot.className = 'status-dot ok';
       text.textContent = '就绪 · 等待打开网格';
@@ -2024,7 +2041,7 @@ class MeshViewApp {
     const hidden = this.state.models.filter((m) => !this.isModelVisible(m, this.view)).length;
     dot.className = 'status-dot ok';
     text.textContent =
-      `${this.state.models.length} 个模型 · ${formatCount(totalTris)} 三角面` + (hidden ? ` · ${hidden} 个已隐藏` : '');
+      `${this.state.models.length} 个模型 · ${formatCount(totalFaces)} ${polygonMesh ? '多边形' : '三角面'}` + (hidden ? ` · ${hidden} 个已隐藏` : '');
   }
 
   private updateBvhStatus(): void {
@@ -2068,9 +2085,9 @@ class MeshViewApp {
       .map((model) => {
         const active = model.id === this.state.activeId;
         const st = model.mesh.stats;
-        const sub = [st.triangles && (st.polygonsOver3 ? '多边形网格' : '三角网格'),
+        const sub = [st.faces && (st.polygonsOver3 ? '多边形网格' : '三角网格'),
           st.lineSegments && '线段', st.points && '点云'].filter(Boolean).join(' / ');
-        const glyph = st.triangles > 0 ? 'cube' : st.lineSegments > 0 ? 'wire' : 'spark';
+        const glyph = st.faces > 0 ? 'cube' : st.lineSegments > 0 ? 'wire' : 'spark';
         const visible = this.isModelVisible(model, this.view);
         return (
           `<div class="tree-model${active ? ' active' : ''}${visible ? '' : ' hidden'}" data-model-id="${escapeAttr(model.id)}" title="${escapeAttr(model.name)}">` +
@@ -2471,7 +2488,7 @@ class MeshViewApp {
         pane.lastStats = stats;
         pane.statsChip.hidden = !showStats;
         if (showStats) {
-          pane.statsChip.textContent = `${formatCount(stats.triangles)} 三角面 · ${stats.drawCalls} 次绘制 · ${stats.renderMs.toFixed(1)} ms`;
+          pane.statsChip.textContent = `${formatCount(stats.polygons)} 多边形 · ${stats.drawCalls} 次绘制 · ${stats.renderMs.toFixed(1)} ms`;
         }
         renderAxisGizmo(pane.axis, pane.camera);
       }
@@ -2873,13 +2890,11 @@ class MeshViewApp {
       }
     };
     try {
-      const triangleIndices = mesh.triangleIndices.slice();
-      const triangleFace = mesh.triangleFace.slice();
       const polygonOffsets = mesh.polygonOffsets.slice();
       const polygonVertices = mesh.polygonVertices.slice();
       worker.postMessage(
-        { type: 'build', requestId, vertexCount: mesh.stats.vertices, triangleIndices, triangleFace, polygonOffsets, polygonVertices },
-        [triangleIndices.buffer, triangleFace.buffer, polygonOffsets.buffer, polygonVertices.buffer],
+        { type: 'build', requestId, vertexCount: mesh.stats.vertices, polygonOffsets, polygonVertices },
+        [polygonOffsets.buffer, polygonVertices.buffer],
       );
     } catch (err) {
       this.edgeWorkers.delete(model.id);
@@ -3120,13 +3135,11 @@ class MeshViewApp {
     lines.push(`类型: ${kindLabel(info)} ${indexLabel(info)}`);
     if (info.kind === 'face') {
       lines.push(`模型面索引(1基): ${info.faceIndex + 1}`);
-      lines.push(`三角片索引(0基): ${info.triangleIndex}`);
       lines.push(`多边形边数: ${info.polygonSize}`);
       lines.push(`面上点坐标: ${info.point.map((v) => fixedCoordinate(v, d)).join(', ')}`);
       lines.push(`面质心坐标: ${info.faceCentroid.map((v) => fixedCoordinate(v, d)).join(', ')}`);
       lines.push(`面法向: ${info.faceNormal.map((v) => formatNormal(v).replace(/−/g, '-')).join(', ')}`);
       lines.push(`面积: ${formatSignedCompact(info.area, 8).replace(/−/g, '-')}`);
-      lines.push(`重心坐标: ${info.barycentric.map((v) => v.toFixed(6)).join(', ')}`);
       lines.push('面顶点:');
       const mesh = model?.mesh;
       if (mesh) {
@@ -3146,7 +3159,7 @@ class MeshViewApp {
       lines.push(`长度: ${formatSignedCompact(info.length, 8).replace(/−/g, '-')}`);
     } else {
       lines.push(`网格边索引(1基): ${info.edgeIndex + 1}`);
-      lines.push(`类型: ${info.boundary ? '原模型多边形边界边' : '多边形内三角剖分对角线'}`);
+      lines.push('类型: 原始多边形边界边');
       lines.push(`端点(1基): v${info.endpoints[0] + 1} ↔ v${info.endpoints[1] + 1}`);
       lines.push(`边上点坐标: ${info.point.map((v) => fixedCoordinate(v, d)).join(', ')}`);
       lines.push(`长度: ${formatSignedCompact(info.length, 8).replace(/−/g, '-')}`);
@@ -3257,7 +3270,7 @@ class MeshViewApp {
         row(['F'], '适应窗口（全部可见模型）') +
         row(['R'], '重置为等轴测视角') +
         row(['1'], '渲染样式（面片法向）') +
-        row(['2'], '线框样式（三角网格）') +
+        row(['2'], '线框样式（原始多边形边界）') +
         row(['3'], '光滑样式（顶点法向）') +
         row(['O'], '切换当前视口的正交 / 透视投影') +
         row(['W'], '显示 / 隐藏叠加线框') +
@@ -3287,7 +3300,7 @@ class MeshViewApp {
       ['最大纹理尺寸', info ? String(info.maxTextureSize) : '—'],
       ['视口 / 像素', stats ? `${stats.width} × ${stats.height} CSS px · ${stats.pixelWidth} × ${stats.pixelHeight} 帧缓冲` : '—'],
       ['设备像素比', String(window.devicePixelRatio || 1)],
-      ['最近一次绘制', stats ? `${stats.drawCalls} 次绘制 · ${formatCount(stats.triangles)} 三角面 · ${stats.lines.toFixed(0)} 线段 · ${stats.points} 点` : '—'],
+      ['最近一次绘制', stats ? `${stats.drawCalls} 次绘制 · ${formatCount(stats.polygons)} 多边形 · ${stats.lines.toFixed(0)} 线段 · ${stats.points} 点` : '—'],
       ['CPU 提交耗时', stats ? `${stats.renderMs.toFixed(2)} ms（不含 GPU 合成）` : '—'],
       ['场景归一化单位', this.renderer ? formatSignedCompact(this.renderer.sceneUnit, 6) : '—'],
       ['BVH 节点数（当前模型）', nodes ? formatCount(nodes) : active && active.mesh.stats.triangles > 0 ? '构建中 / 不可用' : '—'],

@@ -82,7 +82,7 @@
           <button class="tool-mode" data-style="flat" type="button" title="渲染样式：按面片法向着色 (1)">
             <span class="mode-icon" data-icon="flat"></span><span>渲染</span>
           </button>
-          <button class="tool-mode" data-style="wireframe" type="button" title="线框样式：显示三角网格边 (2)">
+          <button class="tool-mode" data-style="wireframe" type="button" title="线框样式：显示原始多边形边界 (2)">
             <span class="mode-icon" data-icon="wire"></span><span>线框</span>
           </button>
           <button class="tool-mode" data-style="smooth" type="button" title="光滑样式：按顶点平均法向着色 (3)">
@@ -91,7 +91,7 @@
         </div>
         <div class="tool-sep"></div>
         <div class="tool-group">
-          <button class="tool-btn toggle" id="btn-overlay" type="button" title="叠加三角网格线框 (W)">
+          <button class="tool-btn toggle" id="btn-overlay" type="button" title="叠加原始多边形边界线框 (W)">
             <span class="btn-ico" data-icon="layers"></span><span class="tool-label">叠加线框</span>
           </button>
           <button class="tool-btn toggle" id="btn-grid" type="button" title="显示或隐藏参考网格 (G)">
@@ -269,7 +269,7 @@
               <div class="segmented small" id="pick-modes" role="group" aria-label="拾取模式">
                 <button type="button" data-pick="auto" title="曲面优先；否则拾取光标附近的线或点">智能</button>
                 <button type="button" data-pick="vertex" title="拾取网格顶点或独立点元">顶点</button>
-                <button type="button" data-pick="face" title="拾取光标下的三角面片">面</button>
+                <button type="button" data-pick="face" title="拾取光标下的多边形面片">面</button>
                 <button type="button" data-pick="line" title="拾取独立线段与网格面片边界">线段 / 边</button>
               </div>
               <div class="pick-empty" id="pick-empty">
@@ -310,8 +310,8 @@
               </div>
               <div class="stat-strip">
                 <div><b id="stat-v">—</b><span>顶点</span></div>
-                <div><b id="stat-tri">—</b><span>三角面</span></div>
                 <div><b id="stat-face">—</b><span>多边形</span></div>
+                <div><b id="stat-max-edges">—</b><span>最大边数</span></div>
                 <div><b id="stat-lines">—</b><span>线段</span></div>
                 <div><b id="stat-points">—</b><span>点元</span></div>
                 <div><b id="stat-mat">—</b><span>材质</span></div>
