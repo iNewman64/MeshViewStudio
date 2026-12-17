@@ -15,6 +15,7 @@ import {
   POINT_VS,
   SMOOTH_FS,
   SMOOTH_VS,
+  STROKE_VS,
   WIRE_FS,
   WIRE_VS,
 } from './shaders';
@@ -107,12 +108,24 @@ function normalizedMod(value: number, divisor: number): number {
   return m < 0 ? m + divisor : m;
 }
 
+// Mesh and stroke buffers must use identical relative coordinates at extreme zoom.
+function storePosition(out: Float32Array, o: number, dx: number, dy: number, dz: number): void {
+  const hx = Math.fround(dx), hy = Math.fround(dy), hz = Math.fround(dz);
+  out[o] = hx;
+  out[o + 1] = hy;
+  out[o + 2] = hz;
+  out[o + 3] = dx - hx;
+  out[o + 4] = dy - hy;
+  out[o + 5] = dz - hz;
+}
+
 export class MeshRenderer {
   readonly canvas: HTMLCanvasElement;
   readonly gl: WebGL2RenderingContext;
   private readonly surfaceFlat: ProgramInfo;
   private readonly surfaceSmooth: ProgramInfo;
   private readonly depth: ProgramInfo;
+  private readonly stroke: ProgramInfo;
   private readonly wire: ProgramInfo;
   private readonly point: ProgramInfo;
   private readonly grid: ProgramInfo;
@@ -122,7 +135,7 @@ export class MeshRenderer {
   private readonly selVao: WebGLVertexArrayObject;
   private readonly gridVbo: WebGLBuffer;
   private readonly gridVao: WebGLVertexArrayObject;
-  private readonly markBuffers = new Map<Uint32Array, { vao: WebGLVertexArrayObject; ibo: WebGLBuffer }>();
+  private readonly markBuffers = new Map<Uint32Array, { vao: WebGLVertexArrayObject; buffer: WebGLBuffer; unit: number }>();
   private readonly gpuModels = new Map<string, GpuModel>();
   private readonly proj = new Float32Array(16);
 
@@ -156,12 +169,13 @@ export class MeshRenderer {
 
     const programsStarted = performance.now();
     // Issue every shader compile / program link before querying any status, so the driver
-    // can compile the seven programs concurrently instead of serializing each one.
+    // can compile the programs concurrently instead of serializing each one.
     const programs = this.createProgramBatch([
       { name: 'flat', vsSource: FLAT_VS, fsSource: FLAT_FS, uniforms: ['uViewRotHi', 'uViewRotLo', 'uTransHi', 'uTransLo', 'uProj', 'uBaseColor', 'uBacklight'] },
       { name: 'smooth', vsSource: SMOOTH_VS, fsSource: SMOOTH_FS, uniforms: ['uViewRotHi', 'uViewRotLo', 'uTransHi', 'uTransLo', 'uProj', 'uBaseColor', 'uBacklight'] },
       { name: 'depth', vsSource: DEPTH_VS, fsSource: DEPTH_FS, uniforms: ['uViewRotHi', 'uViewRotLo', 'uTransHi', 'uTransLo', 'uProj'] },
       { name: 'wire', vsSource: WIRE_VS, fsSource: WIRE_FS, uniforms: ['uViewRotHi', 'uViewRotLo', 'uTransHi', 'uTransLo', 'uProj', 'uColor'] },
+      { name: 'stroke', vsSource: STROKE_VS, fsSource: WIRE_FS, uniforms: ['uViewRotHi', 'uViewRotLo', 'uTransHi', 'uTransLo', 'uProj', 'uColor', 'uViewport', 'uWidth'] },
       { name: 'point', vsSource: POINT_VS, fsSource: POINT_FS, uniforms: ['uViewRotHi', 'uViewRotLo', 'uTransHi', 'uTransLo', 'uProj', 'uPointSize', 'uDepthBias', 'uColor'] },
       { name: 'grid', vsSource: GRID_VS, fsSource: GRID_FS, uniforms: ['uViewRot', 'uOffsetHi', 'uOffsetLo', 'uProj'] },
       { name: 'background', vsSource: BACKGROUND_VS, fsSource: BACKGROUND_FS, uniforms: ['uBgCenter', 'uBgMid', 'uBgEdge'] },
@@ -170,6 +184,7 @@ export class MeshRenderer {
     this.surfaceSmooth = programs.smooth;
     this.depth = programs.depth;
     this.wire = programs.wire;
+    this.stroke = programs.stroke;
     this.point = programs.point;
     this.grid = programs.grid;
     this.background = programs.background;
@@ -187,12 +202,7 @@ export class MeshRenderer {
     this.gridVao = gridVao;
     this.gridVbo = gridVbo;
 
-    gl.bindVertexArray(selVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, selVbo);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
-    gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+    this.configureStroke(selVao, selVbo);
     gl.bindVertexArray(gridVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, gridVbo);
     gl.enableVertexAttribArray(0);
@@ -341,16 +351,8 @@ export class MeshRenderer {
       const dx = (pos[p] - ax) * inv;
       const dy = (pos[p + 1] - ay) * inv;
       const dz = (pos[p + 2] - az) * inv;
-      const hx = Math.fround(dx);
-      const hy = Math.fround(dy);
-      const hz = Math.fround(dz);
       const o = i * 12;
-      out[o] = hx;
-      out[o + 1] = hy;
-      out[o + 2] = hz;
-      out[o + 3] = Math.fround(dx - hx);
-      out[o + 4] = Math.fround(dy - hy);
-      out[o + 5] = Math.fround(dz - hz);
+      storePosition(out, o, dx, dy, dz);
       out[o + 6] = normals[p] ?? 0;
       out[o + 7] = normals[p + 1] ?? 0;
       out[o + 8] = normals[p + 2] ?? 1;
@@ -526,46 +528,67 @@ export class MeshRenderer {
     const gl = this.gl;
     gl.bindVertexArray(null);
     for (const [indices, buffer] of this.markBuffers) {
-      if (marks.some(m => m.indices === indices)) continue;
+      if (buffer.unit === this.unit && marks.some(m => m.indices === indices)) continue;
       gl.deleteVertexArray(buffer.vao);
-      gl.deleteBuffer(buffer.ibo);
+      gl.deleteBuffer(buffer.buffer);
       this.markBuffers.delete(indices);
     }
     let draws = 0;
-    gl.disable(gl.DEPTH_TEST);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(false);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     // Reuse the high/low position buffer. Draw small features over filled faces.
     for (const kind of ['faces', 'edges', 'points'] as const) {
       for (const mark of marks) {
-        if (mark.kind !== kind || !models.some(m => m.id === mark.modelId && m.visible)) continue;
+        if (mark.kind !== kind) continue;
+        const model = models.find(m => m.id === mark.modelId && m.visible);
+        if (!model) continue;
         const g = this.gpuModels.get(mark.modelId);
         if (!g) continue;
         let buffer = this.markBuffers.get(mark.indices);
         if (!buffer) {
           gl.bindVertexArray(null);
-          const ibo = this.createIndexBuffer(mark.indices);
-          if (!ibo) continue;
-          buffer = { ibo, vao: this.createVao(g.vbo, ibo) };
+          if (kind === 'edges') {
+            const vao = gl.createVertexArray();
+            const vbo = gl.createBuffer();
+            if (!vao || !vbo) throw new Error('无法创建高亮缓冲区');
+            this.configureStroke(vao, vbo);
+            gl.bufferData(gl.ARRAY_BUFFER, this.strokeData(mark.indices, model.mesh), gl.STATIC_DRAW);
+            buffer = { vao, buffer: vbo, unit: this.unit };
+          } else {
+            const ibo = this.createIndexBuffer(mark.indices);
+            if (!ibo) continue;
+            buffer = { buffer: ibo, vao: this.createVao(g.vbo, ibo), unit: this.unit };
+          }
           this.markBuffers.set(mark.indices, buffer);
         }
         const [hi, lo] = split3(camera.viewTranslation(g.anchor, this.unit));
-        const program = kind === 'points' ? this.point : this.wire;
+        const program = kind === 'points' ? this.point : kind === 'edges' ? this.stroke : this.wire;
         this.useTransform(program, rotation, rotationLo, hi, lo);
         if (kind === 'points') {
-          gl.uniform1f(program.u.uPointSize, 9 * this.dpr);
+          gl.uniform1f(program.u.uPointSize, 11 * this.dpr);
           gl.uniform1f(program.u.uDepthBias, 0);
         }
         const { r, g: green, b } = hexToRgb(mark.color);
-        gl.uniform4f(program.u.uColor, r, green, b, kind === 'faces' ? 0.70 : 1);
-        gl.bindVertexArray(buffer.vao);
-        gl.drawElements(kind === 'faces' ? gl.TRIANGLES : kind === 'edges' ? gl.LINES : gl.POINTS,
-          mark.indices.length, gl.UNSIGNED_INT, 0);
+        gl.uniform4f(program.u.uColor, r, green, b, kind === 'faces' ? 0.91 : 1);
+        if (kind === 'edges') {
+          this.drawStroke(buffer.vao, mark.indices.length);
+        } else {
+          if (kind === 'faces') {
+            // Resolve coplanar rasterization ties without a camera-scale offset.
+            gl.enable(gl.POLYGON_OFFSET_FILL);
+            gl.polygonOffset(0, -1);
+          }
+          gl.bindVertexArray(buffer.vao);
+          gl.drawElements(kind === 'faces' ? gl.TRIANGLES : gl.POINTS, mark.indices.length, gl.UNSIGNED_INT, 0);
+          if (kind === 'faces') gl.disable(gl.POLYGON_OFFSET_FILL);
+        }
         draws++;
       }
     }
     gl.disable(gl.BLEND);
-    gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(true);
     return draws;
   }
 
@@ -585,6 +608,35 @@ export class MeshRenderer {
     } else if (sel.kind === 'edge' && sel.vertexA !== undefined && sel.vertexB !== undefined) {
       indices = [sel.vertexA, sel.vertexB];
     }
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.selVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, this.strokeData(indices, mesh), gl.DYNAMIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    this.selVertexCount = indices.length;
+    this.selAnchor = [...mesh.center];
+    this.selSignature = signature;
+  }
+
+  private configureStroke(vao: WebGLVertexArrayObject, buffer: WebGLBuffer): void {
+    const gl = this.gl;
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    // A high, A low, B high, B low. Each instance consumes one pair.
+    for (let attr = 0; attr < 4; attr++) {
+      gl.enableVertexAttribArray(attr);
+      gl.vertexAttribPointer(attr, 3, gl.FLOAT, false, 48, attr * 12);
+      gl.vertexAttribDivisor(attr, 1);
+    }
+  }
+
+  private drawStroke(vao: WebGLVertexArrayObject, vertexCount: number): void {
+    const gl = this.gl;
+    gl.uniform2f(this.stroke.u.uViewport, gl.drawingBufferWidth, gl.drawingBufferHeight);
+    gl.uniform1f(this.stroke.u.uWidth, 2.6 * this.dpr);
+    gl.bindVertexArray(vao);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, vertexCount / 2);
+  }
+
+  private strokeData(indices: ArrayLike<number>, mesh: MeshBuffers): Float32Array {
     const data = new Float32Array(indices.length * 6);
     const inv = 1 / this.unit;
     const anchor = mesh.center;
@@ -593,23 +645,9 @@ export class MeshRenderer {
       const dx = (mesh.positions[p] - anchor[0]) * inv;
       const dy = (mesh.positions[p + 1] - anchor[1]) * inv;
       const dz = (mesh.positions[p + 2] - anchor[2]) * inv;
-      const hx = Math.fround(dx);
-      const hy = Math.fround(dy);
-      const hz = Math.fround(dz);
-      const o = i * 6;
-      data[o] = hx;
-      data[o + 1] = hy;
-      data[o + 2] = hz;
-      data[o + 3] = Math.fround(dx - hx);
-      data[o + 4] = Math.fround(dy - hy);
-      data[o + 5] = Math.fround(dz - hz);
+      storePosition(data, i * 6, dx, dy, dz);
     }
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.selVbo);
-    gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
-    gl.bindBuffer(gl.ARRAY_BUFFER, null);
-    this.selVertexCount = indices.length;
-    this.selAnchor = [anchor[0], anchor[1], anchor[2]];
-    this.selSignature = signature;
+    return data;
   }
 
   private drawBackground(settings: RenderSettings): void {
@@ -786,8 +824,8 @@ export class MeshRenderer {
       ? [1.0, 0.79, 0.48, 1.0]
       : [0.66, 0.31, 0.04, 1.0];
     const selectionColor: [number, number, number, number] = dark
-      ? [1.0, 0.69, 0.30, 1.0]
-      : [0.78, 0.30, 0.02, 1.0];
+      ? [1.0, 0.83, 0.27, 1.0]
+      : [1.0, 0.37, 0.02, 1.0];
 
     for (const model of models) {
       if (!model.visible) continue;
@@ -887,7 +925,7 @@ export class MeshRenderer {
 
     stats.drawCalls += this.drawFindings(settings.marks, models, camera, viewRot, viewRotLo);
 
-    // Selection highlight (always on top, no depth fight at extreme zoom).
+    // Pick outlines share the scene depth and stroke width of audit edges.
     const sel = settings.selection;
     if (sel) {
       const model = models.find((m) => m.id === sel.modelId && m.visible);
@@ -897,13 +935,12 @@ export class MeshRenderer {
         if (this.selVertexCount > 0) {
           const trans = camera.viewTranslation(this.selAnchor, unit);
           const [hi, lo] = split3(trans);
-          this.useTransform(this.wire, viewRot, viewRotLo, hi, lo);
-          gl.uniform4f(this.wire.u.uColor, selectionColor[0], selectionColor[1], selectionColor[2], selectionColor[3]);
-          gl.disable(gl.DEPTH_TEST);
+          this.useTransform(this.stroke, viewRot, viewRotLo, hi, lo);
+          gl.uniform4fv(this.stroke.u.uColor, selectionColor);
+          gl.depthMask(false);
           gl.disable(gl.BLEND);
-          gl.bindVertexArray(this.selVao);
-          gl.drawArrays(gl.LINES, 0, this.selVertexCount);
-          gl.enable(gl.DEPTH_TEST);
+          this.drawStroke(this.selVao, this.selVertexCount);
+          gl.depthMask(true);
           stats.drawCalls++;
         }
       } else {

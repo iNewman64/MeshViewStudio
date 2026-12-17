@@ -1,3 +1,4 @@
+import { bindModelMenu } from './ui/modelMenu';
 import { pickProperties } from './ui/pickProperties';
 import { AuditWindow } from './ui/auditWindow';
 import { version } from '../package.json';
@@ -76,6 +77,7 @@ const PICK_LABELS: Record<PickMode, string> = {
 
 const DIGIT_STEPS = [4, 6, 8, 10, 12];
 const PREFS_KEY = 'meshview.prefs.v1';
+const RECENT_LIMIT = 10;
 const RECENT_KEY = 'meshview.recent.v1';
 
 const SECONDARY_PANE_HTML = [
@@ -166,6 +168,7 @@ interface DisplaySettings {
 
 interface PaneDisplay extends DisplaySettings {
   hidden: Set<string>;
+  beforeIsolation?: Set<string>;
   colors: Map<string, string>;
 }
 
@@ -374,7 +377,7 @@ class MeshViewApp {
   };
 
   private readonly audit = new AuditWindow(
-    $('workspace'), () => this.scheduleRender(),
+    $('viewport-wrap'), () => this.scheduleRender(),
     id => { if (this.display.hidden.has(id)) this.toggleModelVisibility(id); },
     message => this.showToast(message, 'info', undefined, 2400),
   );
@@ -441,6 +444,7 @@ class MeshViewApp {
       backgroundColor: src.backgroundColor,
       pointSize: src.pointSize,
       hidden: base ? new Set(base.hidden) : new Set(),
+      beforeIsolation: base?.beforeIsolation && new Set(base.beforeIsolation),
       colors: base ? new Map(base.colors) : new Map(),
     };
   }
@@ -741,7 +745,7 @@ class MeshViewApp {
           const x = r as Record<string, unknown>;
           return typeof x.path === 'string' && typeof x.name === 'string' && typeof x.when === 'number';
         })
-        .slice(0, 8)
+        .slice(0, RECENT_LIMIT)
         .map((r) => ({ path: r.path, name: r.name, size: Number(r.size) || 0, when: r.when }));
     } catch {
       this.state.recent = [];
@@ -1088,6 +1092,7 @@ class MeshViewApp {
     this.bindColorPicker();
 
     const tree = $('file-tree');
+    bindModelMenu(tree, () => !!this.display.beforeIsolation, id => this.isolateModel(id));
     tree.addEventListener('click', (e) => {
       const target = e.target as HTMLElement;
       const actionEl = target.closest<HTMLElement>('[data-action]');
@@ -1701,7 +1706,7 @@ class MeshViewApp {
       let hoverVisible = false;
       if (locked && lockedModel && this.isModelVisible(lockedModel, pane)) {
         const p = pane.camera.project(locked.point, w, h);
-        if (p.onScreen && p.depth > 0) {
+        if (p.onScreen && p.depth > 0 && !pane.picker.isOccluded(this.paneModels(pane), pane.camera, locked.point)) {
           lockedVisible = true;
           pane.markerLocked.style.transform = `translate3d(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px, 0)`;
           pane.markerLabel.textContent = `${shortKind(locked)} · 已锁定`;
@@ -2089,7 +2094,6 @@ class MeshViewApp {
       return;
     }
     list.innerHTML = this.state.recent
-      .slice(0, 5)
       .map((item, i) => {
         const meta = item.size ? formatBytes(item.size) : timeAgo(item.when);
         return (
@@ -2107,7 +2111,7 @@ class MeshViewApp {
     if (!/^[a-zA-Z]:[\\/]|^\//.test(opts.path)) return;
     const filtered = this.state.recent.filter((r) => r.path !== opts.path);
     filtered.unshift({ path: opts.path, name: opts.name, size: opts.size, when: Date.now() });
-    this.state.recent = filtered.slice(0, 8);
+    this.state.recent = filtered.slice(0, RECENT_LIMIT);
     this.saveRecent();
     this.renderRecent();
   }
@@ -2210,16 +2214,34 @@ class MeshViewApp {
     this.scheduleRender();
   }
 
+  private isolateModel(id: string | null): void {
+    const d = this.display;
+    if (id) {
+      if (!this.state.models.some(m => m.id === id)) return;
+      d.beforeIsolation ??= d.hidden;
+      d.hidden = new Set(this.state.models.filter(m => m.id !== id).map(m => m.id));
+      this.setActiveModel(id);
+    } else {
+      if (!d.beforeIsolation) return;
+      d.hidden = d.beforeIsolation;
+      d.beforeIsolation = undefined;
+    }
+    this.afterVisibilityChange();
+  }
+
   private toggleModelVisibility(id: string): void {
     const model = this.state.models.find((m) => m.id === id);
     if (!model) return;
     const paneDisplay = this.display;
     if (this.isModelVisible(model, this.view)) paneDisplay.hidden.add(id);
     else paneDisplay.hidden.delete(id);
-    if (!this.isModelVisible(model, this.view)) {
-      if (this.state.locked?.modelId === id) this.state.locked = null;
-      if (this.state.hover?.modelId === id) this.state.hover = null;
-    }
+    this.afterVisibilityChange();
+  }
+
+  private afterVisibilityChange(): void {
+    const { hidden } = this.display;
+    if (this.state.locked && hidden.has(this.state.locked.modelId)) this.state.locked = null;
+    if (this.state.hover && hidden.has(this.state.hover.modelId)) this.state.hover = null;
     this.syncSceneBounds();
     this.refreshSceneUi();
     if (this.state.pointerInside) this.queueHoverPick();
@@ -2243,6 +2265,8 @@ class MeshViewApp {
       pane.picker.removeModel(id);
       pane.renderer.disposeModel(id);
       pane.display.hidden.delete(id);
+      pane.display.beforeIsolation?.delete(id);
+      if (!this.state.models.length) pane.display.beforeIsolation = undefined;
       pane.display.colors.delete(id);
     }
     const bvhWorker = this.bvhWorkers.get(id);
@@ -2271,6 +2295,7 @@ class MeshViewApp {
     if (this.state.models.length === 0) return;
     for (const model of this.state.models) this.disposeModel(model.id);
     this.state.models.length = 0;
+    for (const pane of this.panes) pane.display.beforeIsolation = undefined;
     this.state.activeId = null;
     this.afterSceneRemoval();
     this.showToast('已移除全部模型', 'info');
@@ -2768,6 +2793,7 @@ class MeshViewApp {
           this.bvhData.set(model.id, msg.data);
           for (const pane of this.panes) pane.picker.setBVH(model.id, msg.data, mesh);
           this.bvhNodes.set(model.id, msg.data.left.length);
+          if (this.state.locked) this.updateMarkers();
         } else {
           for (const pane of this.panes) pane.picker.setBvhError(model.id, msg.message);
           console.warn('BVH build failed', msg.message);

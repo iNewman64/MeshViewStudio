@@ -35,7 +35,7 @@ void dsAddColumn(inout vec2 x, inout vec2 y, inout vec2 z, vec3 rh, vec3 rl, flo
   dsAddProduct(x, rl.x, ph); dsAddProduct(y, rl.y, ph); dsAddProduct(z, rl.z, ph);
   dsAddProduct(x, rh.x, pl); dsAddProduct(y, rh.y, pl); dsAddProduct(z, rh.z, pl);
 }
-vec3 viewPosition() {
+vec3 transformPosition(vec3 hi, vec3 lo) {
   // Matrix * (position high + position low) + (translation high + translation low), evaluated
   // in float-float (double-single) arithmetic with Dekker products before the final rounding.
   // A plain "rot * hi + translation" loses ~1e-7 relative bits during cancellation and becomes
@@ -43,11 +43,12 @@ vec3 viewPosition() {
   vec2 ax = vec2(uTransHi.x, uTransLo.x);
   vec2 ay = vec2(uTransHi.y, uTransLo.y);
   vec2 az = vec2(uTransHi.z, uTransLo.z);
-  dsAddColumn(ax, ay, az, uViewRotHi[0], uViewRotLo[0], aPosHi.x, aPosLo.x);
-  dsAddColumn(ax, ay, az, uViewRotHi[1], uViewRotLo[1], aPosHi.y, aPosLo.y);
-  dsAddColumn(ax, ay, az, uViewRotHi[2], uViewRotLo[2], aPosHi.z, aPosLo.z);
+  dsAddColumn(ax, ay, az, uViewRotHi[0], uViewRotLo[0], hi.x, lo.x);
+  dsAddColumn(ax, ay, az, uViewRotHi[1], uViewRotLo[1], hi.y, lo.y);
+  dsAddColumn(ax, ay, az, uViewRotHi[2], uViewRotLo[2], hi.z, lo.z);
   return vec3(ax.x + ax.y, ay.x + ay.y, az.x + az.y);
 }
+vec3 viewPosition() { return transformPosition(aPosHi, aPosLo); }
 `;
 
 export const BACKGROUND_VS = `#version 300 es
@@ -173,6 +174,33 @@ precision highp float;
 ${POSITION_CHUNK}
 void main() {
   gl_Position = uProj * vec4(viewPosition(), 1.0);
+}`;
+
+// One strip per highlighted segment. Wide GL_LINES are not portable on ANGLE.
+// Clip in homogeneous space before computing the screen-space perpendicular.
+export const STROKE_VS = `#version 300 es
+precision highp float;
+${POSITION_CHUNK}
+layout(location = 2) in vec3 bPosHi;
+layout(location = 3) in vec3 bPosLo;
+uniform vec2 uViewport;
+uniform float uWidth;
+void main() {
+  vec4 a = uProj * vec4(viewPosition(), 1.0);
+  vec4 b = uProj * vec4(transformPosition(bPosHi, bPosLo), 1.0);
+  float da = a.z + a.w, db = b.z + b.w;
+  if (max(da, db) < 0.0) {
+    gl_Position = vec4(0.0, 0.0, -2.0, 1.0);
+    return;
+  }
+  if (da < 0.0) a = mix(a, b, da / (da - db));
+  if (db < 0.0) b = mix(b, a, db / (db - da));
+  vec2 d = (b.xy / b.w - a.xy / a.w) * uViewport;
+  vec2 normal = vec2(-d.y, d.x) / max(length(d), 0.00001);
+  vec4 p = gl_VertexID < 2 ? a : b;
+  float side = gl_VertexID % 2 == 0 ? -1.0 : 1.0;
+  p.xy += side * normal * uWidth * p.w / uViewport;
+  gl_Position = p;
 }`;
 
 export const WIRE_FS = `#version 300 es

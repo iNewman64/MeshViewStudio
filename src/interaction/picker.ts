@@ -464,24 +464,19 @@ export class ScenePicker {
     return idx;
   }
 
-  private isVertexOccluded(model: SceneModel, camera: OrbitCamera, vertexIndex: number): boolean {
-    const index = this.bvhIndex(model);
-    if (!index) return false;
-    const mesh = model.mesh;
-    const p = vertexIndex * 3;
-    const vx = mesh.positions[p];
-    const vy = mesh.positions[p + 1];
-    const vz = mesh.positions[p + 2];
-    const ray = camera.rayThroughPoint([vx, vy, vz]);
-    const dx = vx - ray.origin[0];
-    const dy = vy - ray.origin[1];
-    const dz = vz - ray.origin[2];
-    const dist = Math.hypot(dx, dy, dz);
+  /** Test the visible layers in this pane, including geometry from other files. */
+  isOccluded(models: SceneModel[], camera: OrbitCamera, point: [number, number, number]): boolean {
+    const { origin, dir } = camera.rayThroughPoint(point);
+    const dist = Math.hypot(point[0] - origin[0], point[1] - origin[1], point[2] - origin[2]);
     if (!(dist > 0)) return false;
-    const hit = index.raycast(ray.origin, ray.dir);
-    if (!hit) return false;
-    const tolerance = Math.max(dist * 1e-5, mesh.radius * 1e-8);
-    return hit.t < dist - tolerance;
+    const epsilon = Math.max(dist * 1e-10, Math.max(Math.abs(point[0]), Math.abs(point[1]), Math.abs(point[2])) * Number.EPSILON * 4);
+    for (const model of models) {
+      if (!model.visible) continue;
+      if (this.bvh.get(model.id)?.status === 'building') return true;
+      const hit = this.bvhIndex(model)?.raycast(origin, dir);
+      if (hit && hit.t < dist - Math.max(epsilon, model.mesh.radius * 1e-12)) return true;
+    }
+    return false;
   }
 
   private vertexPick(
@@ -527,16 +522,17 @@ export class ScenePicker {
                 const d = Math.sqrt(d2);
                 if (d < bestDist - 1e-6) {
                   // Only test occlusion for candidates that improve the current best.
-                  if (!this.isVertexOccluded(model, camera, v)) {
+                  const p = v * 3;
+                  const point: [number, number, number] = [mesh.positions[p], mesh.positions[p + 1], mesh.positions[p + 2]];
+                  if (!this.isOccluded(models, camera, point)) {
                     bestDist = d;
                     bestModel = model;
-                    const p = v * 3;
                     best = {
                       kind: 'vertex',
                       modelId: model.id,
                       vertexIndex: v,
                       standalonePoint: standaloneOnly ? true : this.flagsFor(model)[v] === 1,
-                      point: [mesh.positions[p], mesh.positions[p + 1], mesh.positions[p + 2]],
+                      point,
                     };
                   }
                 }
@@ -598,8 +594,6 @@ export class ScenePicker {
       const seg = model.mesh.lineSegments;
       if (seg.length === 0) continue;
       const pos = model.mesh.positions;
-      const mesh = model.mesh;
-      const bvh = this.bvhIndex(model);
       for (let s = 0; s < seg.length; s += 2) {
         const va = seg[s] * 3;
         const vb = seg[s + 1] * 3;
@@ -628,22 +622,9 @@ export class ScenePicker {
         const qx = pa[0] + ex * t - x;
         const qy = pa[1] + ey * t - y;
         const d2 = qx * qx + qy * qy;
-        if (d2 > r2 || d2 >= bestDist) continue;
-        let occluded = false;
-        if (bvh) {
-          const point: [number, number, number] = [ax + (bx - ax) * t, ay + (by - ay) * t, az + (bz - az) * t];
-          const ray = camera.rayThroughPoint(point);
-          const vx = point[0] - ray.origin[0];
-          const vy = point[1] - ray.origin[1];
-          const vz = point[2] - ray.origin[2];
-          const vl = Math.hypot(vx, vy, vz);
-          if (vl > 0) {
-            const hit = bvh.raycast(ray.origin, ray.dir);
-            const tol = Math.max(vl * 1e-5, mesh.radius * 1e-8);
-            if (hit && hit.t < vl - tol) occluded = true;
-          }
-        }
-        if (occluded) continue;
+        if (d2 > r2 || d2 >= bestDist * bestDist) continue;
+        const point: [number, number, number] = [ax + (bx - ax) * t, ay + (by - ay) * t, az + (bz - az) * t];
+        if (this.isOccluded(models, camera, point)) continue;
         const d = Math.sqrt(d2);
         bestDist = d;
         best = {
@@ -651,7 +632,7 @@ export class ScenePicker {
           modelId: model.id,
           segmentIndex: s / 2,
           endpoints: [seg[s], seg[s + 1]],
-          point: [ax + (bx - ax) * t, ay + (by - ay) * t, az + (bz - az) * t],
+          point,
           length: Math.hypot(bx - ax, by - ay, bz - az),
         };
       }
@@ -800,19 +781,7 @@ export class ScenePicker {
       const pxw = c.ax + (c.bx - c.ax) * c.t;
       const pyw = c.ay + (c.by - c.ay) * c.t;
       const pzw = c.az + (c.bz - c.az) * c.t;
-      const bvh = this.bvhIndex(c.model);
-      if (bvh) {
-        const ray = camera.rayThroughPoint([pxw, pyw, pzw]);
-        const dx = pxw - ray.origin[0];
-        const dy = pyw - ray.origin[1];
-        const dz = pzw - ray.origin[2];
-        const dist = Math.hypot(dx, dy, dz);
-        if (dist > 0) {
-          const hit = bvh.raycast(ray.origin, ray.dir);
-          const tolerance = Math.max(dist * 1e-5, c.model.mesh.radius * 1e-8);
-          if (hit && hit.t < dist - tolerance) continue;
-        }
-      }
+      if (this.isOccluded(models, camera, [pxw, pyw, pzw])) continue;
       const state = this.edges.get(c.model.id);
       if (!state?.data) continue;
       const data = state.data;
@@ -848,6 +817,11 @@ export class ScenePicker {
     y: number,
     mode: PickMode,
   ): PickResult {
+    // A result through a layer with an unfinished occlusion index would look
+    // selectable until the worker finishes. Its completion schedules a fresh pick.
+    if (models.some(m => m.visible && this.bvh.get(m.id)?.status === 'building')) {
+      return { info: null, pending: true };
+    }
     const ray = camera.rayFromScreen(x, y, width, height);
 
     if (mode === 'face') {

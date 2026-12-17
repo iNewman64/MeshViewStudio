@@ -1353,10 +1353,10 @@ html:not(.is-desktop) .titlebar {
 }
 
 .vp-marker.hover {
-  width: 19px;
-  height: 19px;
-  margin: -9.5px 0 0 -9.5px;
-  border: 1px solid rgba(235, 249, 248, 0.9);
+  width: 21px;
+  height: 21px;
+  margin: -10.5px 0 0 -10.5px;
+  border: 2px solid #f4fffd;
   border-radius: 50%;
   background: rgba(15, 27, 34, 0.22);
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.33), 0 0 14px rgba(122, 215, 206, 0.35);
@@ -1403,14 +1403,14 @@ html:not(.is-desktop) .titlebar {
 
 .locked-ring {
   position: absolute;
-  left: -8px;
-  top: -8px;
-  width: 16px;
-  height: 16px;
-  border: 2px solid var(--warm);
+  left: -10px;
+  top: -10px;
+  width: 20px;
+  height: 20px;
+  border: 3px solid #ffd343;
   border-radius: 50%;
   background: rgba(25, 17, 8, 0.2);
-  box-shadow: 0 0 0 3px rgba(255, 179, 92, 0.17), 0 0 16px rgba(255, 179, 92, 0.45);
+  box-shadow: 0 0 0 3px rgba(255, 179, 92, 0.17), 0 0 20px rgba(255, 179, 92, 0.45);
 }
 
 .locked-ring::after {
@@ -3503,3 +3503,26 @@ html:not(.is-desktop) .titlebar {
 .components span { white-space: nowrap; }
 .components i { font: 10px var(--font-mono); color: var(--text-3); margin-right: 3px; }
 .coord-grid, .pick-sub, .pick-details, .stat-strip { font-variant-numeric: tabular-nums; user-select: text; }
+
+.model-menu {
+  position: fixed;
+  z-index: 100;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--bg-2);
+  box-shadow: 0 5px 16px #0006;
+}
+.model-menu button {
+  display: flex;
+  width: 100%;
+  min-width: 150px;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 12px;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.model-menu button:hover, .model-menu button:focus-visible { background: var(--bg-4); }
+.menu-target { outline: 1px solid var(--accent); outline-offset: -1px; }

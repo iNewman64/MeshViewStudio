@@ -3,12 +3,24 @@ import { describe, expect, it } from 'vitest';
 import { audit, type Mode } from '../src/audit/kernel';
 
 const bytes = new Uint8Array(readFileSync('src/audit/mesh.wasm'));
-const run = (v: number[], f: number[], mode: Mode = 'full') =>
+const analyze = (v: number[], f: number[], mode: Mode = 'full') =>
   audit(bytes, { positions: new Float64Array(v), triangleIndices: new Uint32Array(f), mode });
+const run = async (...args: Parameters<typeof analyze>) => (await analyze(...args)).report;
 const base = [0,0,0, 1,0,0, 0,1,0];
 const tetra = [...base, 0,0,1];
 const shell = [0,2,1, 0,1,3, 1,2,3, 2,0,3];
 describe('C++ mesh audit', () => {
+  it('distinguishes open terrain, sealed shells and real topology errors', async () => {
+    const terrain = await analyze([...base, 1,1,0.3], [0,1,2, 1,3,2]);
+    expect(terrain.report.boundary.count).toBe(4);
+    expect(terrain.report.holes.count).toBe(1);
+    expect(terrain.summary).toEqual({ topologyErrors: false, watertight: false });
+    expect((await analyze(tetra, shell)).summary).toEqual({ topologyErrors: false, watertight: true });
+    expect((await analyze(tetra, [...shell].reverse())).summary).toEqual({ topologyErrors: true, watertight: true });
+    expect((await analyze(tetra, [0,1,2,...shell.slice(3)])).summary).toEqual({ topologyErrors: true, watertight: false });
+    expect((await analyze(base, [0,1,2, 0,2,1])).summary).toEqual({ topologyErrors: true, watertight: false });
+    expect((await analyze(base, [0,1,2], 'boundary')).summary).toBeUndefined();
+  });
   it('recognizes closed shells, inward winding, cavities and a flipped face', async () => {
     const clean = await run(tetra, shell);
     expect(Object.values(clean).every(x => x.count === 0)).toBe(true);

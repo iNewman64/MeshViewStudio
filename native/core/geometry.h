@@ -1,17 +1,9 @@
 #pragma once
+#include "MeshAudit.h"
 #include <algorithm>
-#include <array>
 #include <cmath>
-#include <cstdint>
-#include <vector>
 
 namespace audit {
-using Id = uint32_t;
-using Point = std::array<double, 3>;
-using Face = std::array<Id, 3>;
-using Points = std::vector<Point>;
-using Faces = std::vector<Face>;
-
 inline Point operator-(Point a, Point b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
 inline Point cross(Point a, Point b) {
     return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};

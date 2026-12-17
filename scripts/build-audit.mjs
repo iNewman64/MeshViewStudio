@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const local = resolve('.benchmark-cache/wasm-toolchain/ziglang', process.platform === 'win32' ? 'zig.exe' : 'zig');
@@ -15,5 +15,7 @@ execFileSync(zig, [
   '-target', 'wasm32-wasi', '-std=c++17', '-O3', '-ffp-contract=off', '-fno-exceptions',
   '-fno-rtti', '-mexec-model=reactor', '-Wl,-z,stack-size=1048576', '-Wl,--strip-all',
   '-Wl,--export=prepare', '-Wl,--export=analyze', '-Wl,--export=report',
-  'native/audit.cpp', '-o', 'src/audit/mesh.wasm',
+  '-Wl,--export=summary', '-Inative', '-Inative/PublicAPI',
+  ...readdirSync('native/algorithm').filter(f => f.endsWith('.cpp')).sort().map(f => 'native/algorithm/' + f),
+  'native/bindings/wasm.cpp', '-o', 'src/audit/mesh.wasm',
 ], { stdio: 'inherit', env: { ...process.env, ZIG_GLOBAL_CACHE_DIR: cache, ZIG_LOCAL_CACHE_DIR: cache } });

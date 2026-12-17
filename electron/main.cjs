@@ -149,7 +149,19 @@ function createWindow(fileToOpen = '') {
     windows.delete(win);
     launchFiles.delete(wcId);
   });
-  win.webContents.setWindowOpenHandler(({ url }) => {
+  win.webContents.setWindowOpenHandler(({ url, frameName }) => {
+    if (url === 'about:blank' && frameName === 'meshview-audit') {
+      const [x, y] = win.getPosition();
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          parent: win, modal: false, width: 354, height: 630, minWidth: 290, minHeight: 250,
+          x: x + 260, y: y + 100, title: '网格质量总览', backgroundColor: '#1c2026',
+          titleBarStyle: 'default', titleBarOverlay: false, autoHideMenuBar: true,
+          webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+        },
+      };
+    }
     if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
     return { action: 'deny' };
   });
